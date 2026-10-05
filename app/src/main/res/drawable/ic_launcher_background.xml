@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Background layer of the adaptive launcher icon (see docs/brand-logo.md).
+
+  A flat brand-slate tile. It stays flat on purpose: the foreground's 45-degree long shadow fades
+  into this exact tone, and the in-app CodexLogo tile fills the same color.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:name="tile"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z"
+        android:fillColor="#FF49525E" />
+</vector>

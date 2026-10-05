@@ -1,0 +1,9 @@
+<resources>
+    <string name="markdown_code">代码</string>
+    <string name="markdown_copy">复制</string>
+    <string name="markdown_copied">已复制</string>
+    <string name="markdown_link">链接目标</string>
+    <string name="markdown_copy_link">复制链接</string>
+    <string name="markdown_close">关闭</string>
+    <string name="markdown_literal_fallback">内容较复杂，已保留原文显示。</string>
+</resources>

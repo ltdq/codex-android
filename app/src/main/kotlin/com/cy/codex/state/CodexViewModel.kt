@@ -1,0 +1,1204 @@
+package com.cy.codex.state
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.cy.codex.R
+import com.cy.codex.protocol.ConversationReducer
+import com.cy.codex.protocol.RpcClient
+import com.cy.codex.protocol.RpcEvent
+import com.cy.codex.protocol.array
+import com.cy.codex.protocol.conversationItem
+import com.cy.codex.protocol.obj
+import com.cy.codex.protocol.optional
+import com.cy.codex.protocol.string
+import com.cy.codex.protocol.threadSummary
+import com.cy.codex.remote.HostKeyRequired
+import com.cy.codex.remote.SshCredentials
+import com.cy.codex.remote.SshProfile
+import com.cy.codex.remote.SshTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
+
+class CodexViewModel(
+    application: Application,
+) : AndroidViewModel(application),
+    ClientActions {
+    private val store = ConnectionStore(application)
+    private val mutableState = MutableStateFlow(store.initialState())
+    val state = mutableState.asStateFlow()
+    private var rpc: RpcClient? = null
+    private var connectionJob: Job? = null
+    private var operationJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var credentials: SshCredentials? = null
+    private var generation = 0
+    private var retryCount = 0
+    private var cursor: String? = null
+    private var historyCursor: String? = null
+    private val reducer = ConversationReducer()
+    private val requests = mutableMapOf<String, RpcEvent.ServerRequest>()
+    private var hydratingThread: String? = null
+    private val deferredNotifications = ArrayList<Pair<String, JsonObject>>()
+    private val unknownNotifications = ArrayDeque<Pair<String, String>>()
+    private val closedTurns = mutableSetOf<String>()
+
+    private fun message(id: Int) = getApplication<Application>().getString(id)
+
+    private sealed interface ProjectAction {
+        data object Browse : ProjectAction
+
+        data object CreateThread : ProjectAction
+
+        data class Resume(
+            val threadId: String,
+        ) : ProjectAction
+    }
+
+    private var pendingAction: ProjectAction? = null
+
+    override fun saveServer(
+        id: String?,
+        name: String,
+        profile: SshProfile,
+        password: String,
+        privateKey: ByteArray?,
+        passphrase: String,
+    ) {
+        if (state.value.busy) {
+            privateKey?.fill(0)
+            return
+        }
+        viewModelScope.launch {
+            mutableState.update { it.copy(busy = true, error = null) }
+            try {
+                saveServerProfile(id, name, profile, password, privateKey, passphrase)
+                mutableState.update { it.copy(serverSaveRevision = it.serverSaveRevision + 1) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(error = error.message) }
+            } finally {
+                privateKey?.fill(0)
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private suspend fun saveServerProfile(
+        id: String?,
+        name: String,
+        profile: SshProfile,
+        password: String,
+        privateKey: ByteArray?,
+        passphrase: String,
+    ): RemoteServer {
+        require(name.isNotBlank() && profile.isValid) { message(R.string.client_invalid_profile) }
+        val previous = state.value.servers.find { it.id == id }
+        val sameHost = previous?.profile?.host == profile.host && previous.profile.port == profile.port
+        val sameAccount = sameHost && previous.profile.username == profile.username
+        val server =
+            RemoteServer(
+                id ?: UUID.randomUUID().toString(),
+                name.trim(),
+                profile.copy(fingerprint = if (sameHost) previous.profile.fingerprint else ""),
+            )
+        val supplied = password.isNotEmpty() || privateKey != null
+        require(supplied || sameAccount) { message(R.string.client_credentials_required) }
+        if (state.value.activeServerId == server.id && previous?.profile != server.profile) {
+            disconnect()
+            clearConversation()
+            mutableState.update { it.copy(busy = true) }
+        }
+        withContext(Dispatchers.IO) {
+            if (supplied) {
+                store.saveCredentials(server.id, SshCredentials(password, privateKey, passphrase))
+            } else {
+                require(store.credentials(server.id)?.also { it.privateKey?.fill(0) } != null) {
+                    message(R.string.client_credentials_required)
+                }
+            }
+        }
+        val endpointChanged =
+            previous != null && (
+                !sameAccount ||
+                    previous.profile.codexCommand != server.profile.codexCommand
+            )
+        val next =
+            state.value.copy(
+                servers = state.value.servers.filterNot { it.id == server.id } + server,
+                threads =
+                    if (endpointChanged) {
+                        state.value.threads.filterNot { it.serverId == server.id }
+                    } else {
+                        state.value.threads
+                    },
+            )
+        store.saveCatalog(next)
+        mutableState.value = next
+        if (state.value.activeServerId == server.id && supplied) {
+            credentials?.privateKey?.fill(0)
+            credentials = null
+        }
+        return server
+    }
+
+    override fun removeServer(id: String) {
+        if (state.value.busy) return
+        if (state.value.activeServerId == id) {
+            disconnect()
+            credentials?.privateKey?.fill(0)
+            credentials = null
+            clearConversation()
+            mutableState.update {
+                it.copy(
+                    activeServerId = null,
+                    selectedProjectId = null,
+                    profile = SshProfile(host = "", username = ""),
+                    cwd = "",
+                )
+            }
+        }
+        store.removeCredentials(id)
+        mutableState.update {
+            it.copy(
+                servers = it.servers.filterNot { server -> server.id == id },
+                projects = it.projects.filterNot { project -> project.serverId == id },
+                threads = it.threads.filterNot { thread -> thread.serverId == id },
+            )
+        }
+        store.saveCatalog(state.value)
+    }
+
+    override fun createProject(
+        serverId: String,
+        name: String,
+        cwd: String,
+        startThread: Boolean,
+    ) {
+        if (state.value.busy) return
+        if (state.value.servers.none { it.id == serverId }) return
+        if (!cwd.startsWith('/') || '\u0000' in cwd) {
+            mutableState.update { it.copy(error = message(R.string.client_absolute_cwd)) }
+            return
+        }
+        val directory = cwd.trimEnd('/').ifBlank { "/" }
+        val project =
+            state.value.projects.find { it.serverId == serverId && it.cwd == directory }
+                ?: ProjectWorkspace(
+                    UUID.randomUUID().toString(),
+                    serverId,
+                    name.trim().ifBlank { projectName(directory) },
+                    directory,
+                ).also { project ->
+                    mutableState.update { it.copy(projects = it.projects + project, error = null) }
+                    store.saveCatalog(state.value)
+                }
+        if (startThread) activate(project, ProjectAction.CreateThread)
+    }
+
+    override fun openProject(id: String) {
+        state.value.projects
+            .find { it.id == id }
+            ?.let { activate(it, ProjectAction.Browse) }
+    }
+
+    override fun selectProjectThread(
+        projectId: String,
+        threadId: String,
+    ) {
+        val project = state.value.projects.find { it.id == projectId } ?: return
+        if (state.value.threads.none {
+                it.serverId == project.serverId && it.cwd == project.cwd && it.id == threadId
+            }
+        ) {
+            return
+        }
+        activate(project, ProjectAction.Resume(threadId))
+    }
+
+    private fun activate(
+        project: ProjectWorkspace,
+        action: ProjectAction,
+    ) {
+        if (state.value.busy) return
+        val server = state.value.servers.find { it.id == project.serverId } ?: return
+        if (state.value.activeServerId == server.id && state.value.connection == ConnectionStatus.CONNECTED) {
+            if (state.value.selectedProjectId != project.id) clearConversation()
+            mutableState.update { it.copy(selectedProjectId = project.id, cwd = project.cwd) }
+            operation { runProjectAction(it, action) }
+            return
+        }
+        disconnect()
+        credentials?.privateKey?.fill(0)
+        credentials = null
+        clearConversation()
+        cursor = null
+        mutableState.update {
+            ClientState(
+                servers = it.servers,
+                projects = it.projects,
+                threads = it.threads,
+                serverSaveRevision = it.serverSaveRevision,
+                activeServerId = server.id,
+                selectedProjectId = project.id,
+                profile = server.profile,
+                cwd = project.cwd,
+            )
+        }
+        pendingAction = action
+        retryCount = 0
+        openConnection()
+    }
+
+    private suspend fun runProjectAction(
+        client: RpcClient,
+        action: ProjectAction,
+    ) {
+        when (action) {
+            ProjectAction.Browse -> listThreads(client, false)
+            ProjectAction.CreateThread -> if (!state.value.requiresLogin) startThread(client)
+            is ProjectAction.Resume -> resume(client, action.threadId)
+        }
+    }
+
+    private fun clearConversation() {
+        publishJob?.cancel()
+        reducer.clear()
+        closedTurns.clear()
+        historyCursor = null
+        hydratingThread = null
+        deferredNotifications.clear()
+        mutableState.update {
+            it.copy(
+                selectedThreadId = null,
+                items = emptyList(),
+                activeTurnId = null,
+                executionStatus = "",
+                hasOlder = false,
+                draft = "",
+                selectedModel = null,
+                selectedEffort = null,
+            )
+        }
+    }
+
+    override fun connect(
+        profile: SshProfile,
+        cwd: String,
+        password: String,
+        privateKey: ByteArray?,
+        passphrase: String,
+    ) {
+        if (state.value.busy) {
+            privateKey?.fill(0)
+            return
+        }
+        viewModelScope.launch {
+            mutableState.update { it.copy(busy = true, error = null) }
+            try {
+                require(cwd.isBlank() || cwd.startsWith('/')) { message(R.string.client_absolute_cwd) }
+                val existing =
+                    state.value.servers.find {
+                        it.profile.host == profile.host &&
+                            it.profile.port == profile.port && it.profile.username == profile.username
+                    }
+                val server =
+                    saveServerProfile(
+                        existing?.id,
+                        existing?.name ?: profile.host,
+                        profile,
+                        password,
+                        privateKey,
+                        passphrase,
+                    )
+                val directory = cwd.ifBlank { "/" }.trimEnd('/').ifBlank { "/" }
+                val project =
+                    state.value.projects.find { it.serverId == server.id && it.cwd == directory }
+                        ?: ProjectWorkspace(UUID.randomUUID().toString(), server.id, projectName(directory), directory)
+                            .also { project -> mutableState.update { it.copy(projects = it.projects + project) } }
+                store.saveCatalog(state.value)
+                mutableState.update { it.copy(busy = false) }
+                activate(project, ProjectAction.Browse)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(error = error.message, busy = false) }
+            } finally {
+                privateKey?.fill(0)
+            }
+        }
+    }
+
+    private fun openConnection() {
+        val epoch = ++generation
+        connectionJob =
+            viewModelScope.launch {
+                mutableState.update {
+                    it.copy(connection = ConnectionStatus.CONNECTING, busy = true, hostChallenge = null, approvals = emptyList())
+                }
+                requests.clear()
+                try {
+                    val serverId = requireNotNull(state.value.activeServerId)
+                    if (credentials == null) {
+                        credentials =
+                            withContext(Dispatchers.IO) {
+                                store.credentials(serverId)
+                            }
+                    }
+                    requireNotNull(credentials) { message(R.string.client_credentials_required) }
+                    val connection = SshTransport.connect(state.value.profile, requireNotNull(credentials))
+                    if (generation != epoch) {
+                        connection.close()
+                        return@launch
+                    }
+                    val client = RpcClient(connection, viewModelScope)
+                    rpc = client
+                    viewModelScope.launch {
+                        try {
+                            client.events.collect { event -> if (generation == epoch) processEvent(event, client) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (generation == epoch) {
+                                mutableState.update { it.copy(error = error.message) }
+                                client.close()
+                            }
+                        }
+                    }
+                    val initialized =
+                        client.request(
+                            "initialize",
+                            buildJsonObject {
+                                put(
+                                    "clientInfo",
+                                    buildJsonObject {
+                                        put("name", "codex_android")
+                                        put("title", "Codex Android")
+                                        put("version", "1.0")
+                                    },
+                                )
+                                put("capabilities", buildJsonObject { put("experimentalApi", true) })
+                            },
+                        ) as JsonObject
+                    client.notify("initialized")
+                    mutableState.update {
+                        it.copy(connection = ConnectionStatus.CONNECTED, serverVersion = initialized.string("userAgent"), error = null)
+                    }
+                    mutableState.update {
+                        it.copy(
+                            servers =
+                                it.servers.map { server ->
+                                    if (server.id == serverId) server.copy(profile = it.profile) else server
+                                },
+                        )
+                    }
+                    store.saveCatalog(state.value)
+                    val account = client.request("account/read", buildJsonObject { put("refreshToken", false) }) as JsonObject
+                    val requiresLogin =
+                        account["requiresOpenaiAuth"] == JsonPrimitive(true) &&
+                            (account["account"] == null || account["account"] == JsonNull)
+                    mutableState.update {
+                        it
+                            .copy(
+                                account = account.obj("account").optional("email") ?: account.obj("account").string("type"),
+                                requiresLogin = requiresLogin,
+                            )
+                    }
+                    val modelList = mutableListOf<ModelOption>()
+                    var modelCursor: String? = null
+                    do {
+                        val models =
+                            client
+                                .request(
+                                    "model/list",
+                                    buildJsonObject {
+                                        put("limit", 100)
+                                        modelCursor?.let { put("cursor", it) }
+                                    },
+                                ) as JsonObject
+                        modelList +=
+                            models.array("data").mapNotNull { value ->
+                                (value as? JsonObject)?.let {
+                                    ModelOption(
+                                        it.optional("model") ?: it.string("id"),
+                                        it.string("displayName"),
+                                        it.array("supportedReasoningEfforts").mapNotNull { effort ->
+                                            (effort as? JsonObject)?.optional("reasoningEffort")
+                                        },
+                                    )
+                                }
+                            }
+                        modelCursor = models.optional("nextCursor")
+                    } while (modelCursor != null)
+                    mutableState.update { it.copy(models = modelList) }
+                    listThreads(client, false)
+                    val action = pendingAction
+                    pendingAction = null
+                    when {
+                        action != null && action != ProjectAction.Browse -> runProjectAction(client, action)
+                        action == null -> state.value.selectedThreadId?.let { resume(client, it) }
+                    }
+                    retryCount = 0
+                    mutableState.update { it.copy(busy = false) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (challenge: HostKeyRequired) {
+                    if (generation == epoch) {
+                        mutableState.update {
+                            it.copy(
+                                connection = ConnectionStatus.VERIFYING_HOST,
+                                busy = false,
+                                hostChallenge = HostChallenge(challenge.host, challenge.fingerprint, challenge.changed),
+                            )
+                        }
+                    }
+                } catch (error: Exception) {
+                    if (generation == epoch) {
+                        pendingAction = null
+                        generation++
+                        rpc?.close()
+                        rpc = null
+                        mutableState.update {
+                            it
+                                .copy(
+                                    connection = ConnectionStatus.DISCONNECTED,
+                                    busy = false,
+                                    error = error.message ?: error.javaClass.simpleName,
+                                )
+                        }
+                        if (retryCount > 0) scheduleReconnect()
+                    }
+                }
+            }
+    }
+
+    override fun trustHost() {
+        val challenge = state.value.hostChallenge ?: return
+        mutableState.update { it.copy(profile = it.profile.copy(fingerprint = challenge.fingerprint), hostChallenge = null) }
+        openConnection()
+    }
+
+    override fun rejectHost() {
+        disconnect()
+    }
+
+    override fun disconnect() {
+        pendingAction = null
+        generation++
+        connectionJob?.cancel()
+        reconnectJob?.cancel()
+        operationJob?.cancel()
+        rpc?.close()
+        rpc = null
+        requests.clear()
+        mutableState.update {
+            it.copy(connection = ConnectionStatus.DISCONNECTED, hostChallenge = null, busy = false, approvals = emptyList())
+        }
+    }
+
+    override fun forgetConnection() {
+        state.value.activeServerId?.let(::removeServer)
+    }
+
+    private fun scheduleReconnect() {
+        if (retryCount >= 5 || state.value.activeServerId == null) return
+        val delayMs = (1000L shl retryCount++).coerceAtMost(20_000)
+        reconnectJob?.cancel()
+        reconnectJob =
+            viewModelScope.launch {
+                delay(delayMs.milliseconds)
+                openConnection()
+            }
+    }
+
+    private fun operation(
+        independent: Boolean = false,
+        block: suspend (RpcClient) -> Unit,
+    ) {
+        val client = rpc ?: return
+        if ((!independent && state.value.busy) || state.value.connection != ConnectionStatus.CONNECTED) return
+        val epoch = generation
+        operationJob =
+            viewModelScope.launch {
+                if (!independent) mutableState.update { it.copy(busy = true, error = null) }
+                try {
+                    block(client)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (
+                    error: Exception,
+                ) {
+                    if (epoch == generation) mutableState.update { it.copy(error = error.message ?: error.javaClass.simpleName) }
+                } finally {
+                    if (!independent && epoch == generation) mutableState.update { it.copy(busy = false) }
+                }
+            }
+    }
+
+    override fun refresh() = operation { listThreads(it, false) }
+
+    override fun loadMore() = operation { if (cursor != null) listThreads(it, true) }
+
+    private suspend fun listThreads(
+        client: RpcClient,
+        append: Boolean,
+    ) {
+        val response =
+            client.request(
+                "thread/list",
+                buildJsonObject {
+                    put("limit", 50)
+                    put("sortKey", "updated_at")
+                    put("modelProviders", JsonArray(emptyList()))
+                    if (append) cursor?.let { put("cursor", it) }
+                },
+            ) as JsonObject
+        cursor = response.optional("nextCursor")
+        val values = response.array("data").mapNotNull { (it as? JsonObject)?.let(::scopedSummary) }
+        val serverId = state.value.activeServerId
+        mutableState.update {
+            it.copy(
+                threads =
+                    (
+                        (
+                            if (append) {
+                                it.threads
+                            } else {
+                                it.threads.filterNot { thread -> thread.serverId == serverId }
+                            }
+                        ) + values
+                    ).distinctBy { thread -> thread.serverId to thread.id },
+                hasMore = cursor != null,
+            )
+        }
+        saveThreads()
+    }
+
+    private fun scopedSummary(thread: JsonObject): ThreadSummary =
+        threadSummary(thread).let {
+            it.copy(
+                serverId = requireNotNull(state.value.activeServerId),
+                cwd = it.cwd.trimEnd('/').ifBlank { "/" },
+            )
+        }
+
+    private fun saveThreads() {
+        val projects = state.value.projects.toMutableList()
+        state.value.threads.forEach { thread ->
+            if (projects.none { it.serverId == thread.serverId && it.cwd == thread.cwd }) {
+                projects +=
+                    ProjectWorkspace(
+                        UUID.randomUUID().toString(),
+                        thread.serverId,
+                        projectName(thread.cwd),
+                        thread.cwd,
+                    )
+            }
+        }
+        mutableState.update { it.copy(projects = projects) }
+        store.saveCatalog(state.value)
+    }
+
+    override fun selectThread(id: String) = operation { resume(it, id) }
+
+    private suspend fun resume(
+        client: RpcClient,
+        id: String,
+    ) {
+        val epoch = generation
+        publishJob?.cancel()
+        reducer.clear()
+        closedTurns.clear()
+        historyCursor = null
+        mutableState.update {
+            it.copy(
+                selectedThreadId = id,
+                items = emptyList(),
+                activeTurnId = null,
+                executionStatus = "",
+                hasOlder = false,
+                draft = if (it.selectedThreadId == id) it.draft else "",
+                selectedModel = null,
+                selectedEffort = null,
+            )
+        }
+        hydratingThread = id
+        deferredNotifications.clear()
+        try {
+            val response =
+                client.request(
+                    "thread/resume",
+                    buildJsonObject {
+                        put("threadId", id)
+                        put("excludeTurns", true)
+                        put(
+                            "initialTurnsPage",
+                            buildJsonObject {
+                                put("limit", 20)
+                                put("sortDirection", "desc")
+                                put("itemsView", "full")
+                            },
+                        )
+                    },
+                ) as JsonObject
+            val thread = response.obj("thread")
+            mutableState.update {
+                it
+                    .copy(
+                        selectedModel = response.optional("model"),
+                        selectedEffort = response.optional("reasoningEffort"),
+                        threads = (listOf(scopedSummary(thread)) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
+                    )
+            }
+            saveThreads()
+            selectThreadProject(scopedSummary(thread))
+            val page = response["initialTurnsPage"] as? JsonObject
+            if (page != null) applyHistory(page) else loadHistory(client, id, false)
+        } finally {
+            if (epoch == generation) {
+                hydratingThread = null
+                val queued = deferredNotifications.toList()
+                deferredNotifications.clear()
+                queued.forEach { [method, params] -> notification(method, params) }
+            }
+        }
+    }
+
+    private suspend fun loadHistory(
+        client: RpcClient,
+        id: String,
+        older: Boolean,
+    ) {
+        val response =
+            client.request(
+                "thread/turns/list",
+                buildJsonObject {
+                    put("threadId", id)
+                    put("limit", 20)
+                    put("sortDirection", "desc")
+                    put("itemsView", "full")
+                    if (older) historyCursor?.let { put("cursor", it) }
+                },
+            ) as JsonObject
+        if (state.value.selectedThreadId != id) return
+        applyHistory(response)
+    }
+
+    private fun applyHistory(response: JsonObject) {
+        historyCursor = response.optional("nextCursor")
+        val turns = response.array("data").filterIsInstance<JsonObject>().reversed()
+        val history =
+            turns.flatMap { turn ->
+                turn.array("items").mapNotNull { (it as? JsonObject)?.let { item -> conversationItem(item, turn.string("id")) } }
+            }
+        reducer.hydrate(history, turns.filter { it.string("status") != "inProgress" }.map { it.string("id") }.toSet())
+        val running = turns.lastOrNull { it.string("status") == "inProgress" && it.string("id") !in closedTurns }
+        mutableState.update {
+            it.copy(
+                items = reducer.snapshot(),
+                hasOlder = historyCursor != null,
+                activeTurnId = it.activeTurnId ?: running?.string("id"),
+                executionStatus =
+                    it.executionStatus.ifEmpty {
+                        turns
+                            .lastOrNull()
+                            ?.string("status")
+                            .orEmpty()
+                    },
+            )
+        }
+    }
+
+    override fun loadOlder() =
+        operation { client -> state.value.selectedThreadId?.let { if (historyCursor != null) loadHistory(client, it, true) } }
+
+    override fun newThread() = operation { startThread(it) }
+
+    private suspend fun startThread(client: RpcClient) {
+        val response =
+            client.request(
+                "thread/start",
+                buildJsonObject {
+                    state.value.cwd
+                        .takeIf { it.isNotBlank() }
+                        ?.let { put("cwd", it) }
+                    state.value.selectedModel?.let { put("model", it) }
+                },
+            ) as JsonObject
+        val thread = response.obj("thread")
+        publishJob?.cancel()
+        reducer.clear()
+        closedTurns.clear()
+        historyCursor = null
+        mutableState.update {
+            it.copy(
+                selectedThreadId = thread.string("id"),
+                items = emptyList(),
+                activeTurnId = null,
+                executionStatus = "",
+                hasOlder = false,
+                draft = "",
+                selectedModel = response.optional("model"),
+                selectedEffort = response.optional("reasoningEffort"),
+                threads = (listOf(scopedSummary(thread)) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
+            )
+        }
+        saveThreads()
+        selectThreadProject(scopedSummary(thread))
+    }
+
+    private fun selectThreadProject(thread: ThreadSummary) {
+        val project =
+            state.value.projects.first {
+                it.serverId == thread.serverId && it.cwd == thread.cwd
+            }
+        mutableState.update { it.copy(selectedProjectId = project.id, cwd = project.cwd) }
+    }
+
+    override fun selectModel(id: String) {
+        mutableState.update { it.copy(selectedModel = id, selectedEffort = null) }
+    }
+
+    override fun selectEffort(effort: String) {
+        mutableState.update { it.copy(selectedEffort = effort) }
+    }
+
+    override fun updateDraft(text: String) {
+        mutableState.update { it.copy(draft = text) }
+    }
+
+    override fun send(text: String) {
+        if (text.isBlank() || state.value.activeTurnId != null) return
+        val id = state.value.selectedThreadId ?: return
+        operation { client ->
+            val response =
+                client.request(
+                    "turn/start",
+                    buildJsonObject {
+                        put("threadId", id)
+                        put(
+                            "input",
+                            JsonArray(
+                                listOf(
+                                    buildJsonObject {
+                                        put("type", "text")
+                                        put("text", text)
+                                        put("text_elements", JsonArray(emptyList()))
+                                    },
+                                ),
+                            ),
+                        )
+                        state.value.selectedModel?.let { put("model", it) }
+                        state.value.selectedEffort?.let { put("effort", it) }
+                    },
+                ) as JsonObject
+            val turn = response.obj("turn")
+            if (state.value.selectedThreadId ==
+                id
+            ) {
+                mutableState.update {
+                    it
+                        .copy(
+                            draft = if (it.draft == text) "" else it.draft,
+                            activeTurnId = turn.string("id").takeUnless { turnId -> turnId in closedTurns },
+                            executionStatus = if (turn.string("id") in closedTurns) it.executionStatus else turn.string("status"),
+                        )
+                }
+            }
+        }
+    }
+
+    override fun interrupt() {
+        val id = state.value.selectedThreadId ?: return
+        val turn = state.value.activeTurnId ?: return
+        operation {
+            it.request(
+                "turn/interrupt",
+                buildJsonObject {
+                    put("threadId", id)
+                    put("turnId", turn)
+                },
+            )
+        }
+    }
+
+    override fun dismissError() {
+        mutableState.update { it.copy(error = null) }
+    }
+
+    private suspend fun processEvent(
+        event: RpcEvent,
+        client: RpcClient,
+    ) {
+        when (event) {
+            is RpcEvent.Disconnected -> {
+                pendingAction = null
+                rpc = null
+                requests.clear()
+                mutableState.update {
+                    it
+                        .copy(
+                            connection = ConnectionStatus.DISCONNECTED,
+                            busy = false,
+                            approvals = emptyList(),
+                            error = event.cause.message ?: message(R.string.client_disconnected),
+                        )
+                }
+                scheduleReconnect()
+            }
+
+            is RpcEvent.ServerRequest -> {
+                handleRequest(event, client)
+            }
+
+            is RpcEvent.Notification -> {
+                notification(event.method, event.params)
+            }
+        }
+    }
+
+    private fun notification(
+        method: String,
+        params: JsonObject,
+    ) {
+        if (hydratingThread != null && params.string("threadId") == hydratingThread) {
+            check(deferredNotifications.size < 4096) { "History synchronization event buffer exceeded" }
+            deferredNotifications.add(method to params)
+            return
+        }
+        if (method == "serverRequest/resolved") {
+            val key = params["requestId"].toString()
+            requests.remove(key)
+            mutableState.update { it.copy(approvals = it.approvals.filterNot { approval -> approval.id == key }) }
+            return
+        }
+        if (method == "thread/started") {
+            val summary = scopedSummary(params.obj("thread"))
+            mutableState.update {
+                it.copy(
+                    threads =
+                        (listOf(summary) + it.threads)
+                            .distinctBy { thread -> thread.serverId to thread.id },
+                )
+            }
+            saveThreads()
+            return
+        }
+        val threadId = params.string("threadId")
+        if (method == "thread/name/updated") {
+            mutableState.update {
+                it.copy(
+                    threads =
+                        it.threads.map { thread ->
+                            if (thread.serverId == state.value.activeServerId &&
+                                thread.id == threadId
+                            ) {
+                                thread.copy(title = params.string("threadName"))
+                            } else {
+                                thread
+                            }
+                        },
+                )
+            }
+            saveThreads()
+            return
+        }
+        if (method == "thread/archived" || method == "thread/deleted") {
+            mutableState.update {
+                it.copy(threads = it.threads.filterNot { thread -> thread.serverId == state.value.activeServerId && thread.id == threadId })
+            }
+            if (state.value.selectedThreadId == threadId) {
+                reducer.clear()
+                mutableState.update { it.copy(selectedThreadId = null, items = emptyList(), activeTurnId = null, executionStatus = "") }
+            }
+            saveThreads()
+            return
+        }
+        if (method ==
+            "thread/status/changed"
+        ) {
+            mutableState.update {
+                it
+                    .copy(
+                        threads =
+                            it.threads.map { thread ->
+                                if (thread.serverId == state.value.activeServerId &&
+                                    thread.id == threadId
+                                ) {
+                                    thread.copy(status = params.obj("status").string("type"))
+                                } else {
+                                    thread
+                                }
+                            },
+                    )
+            }
+        }
+        if (threadId != state.value.selectedThreadId) {
+            retainUnknown(method, params)
+            return
+        }
+        val turnId = params.string("turnId")
+        when (method) {
+            "turn/started", "turn/completed" -> {
+                val turn = params.obj("turn")
+                val id = turn.string("id")
+                val finished = method == "turn/completed"
+                if (finished) closedTurns.add(id)
+                turn.array("items").forEach { (it as? JsonObject)?.let { item -> reducer.item(item, id, finished) } }
+                mutableState.update {
+                    it.copy(
+                        activeTurnId = if (finished) it.activeTurnId.takeUnless { active -> active == id } else id,
+                        executionStatus =
+                            if (!finished || it.activeTurnId == null ||
+                                it.activeTurnId == id
+                            ) {
+                                turn.string("status")
+                            } else {
+                                it.executionStatus
+                            },
+                        items = reducer.snapshot(),
+                        error = turn.obj("error").optional("message") ?: it.error,
+                        approvals =
+                            if (finished) {
+                                it.approvals.filterNot { approval ->
+                                    requests[approval.id]?.params?.string("turnId") == id
+                                }
+                            } else {
+                                it.approvals
+                            },
+                    )
+                }
+            }
+
+            "item/started", "item/completed" -> {
+                val item = params.obj("item")
+                reducer.item(item, turnId, method == "item/completed")
+                if (item.string("type") == "userMessage") {
+                    val text = conversationItem(item, turnId).text
+                    mutableState.update {
+                        it.copy(
+                            threads =
+                                it.threads.map { thread ->
+                                    if (thread.serverId == state.value.activeServerId && thread.id == threadId &&
+                                        thread.preview.isBlank()
+                                    ) {
+                                        thread.copy(
+                                            title = thread.title.ifBlank { text.lineSequence().firstOrNull().orEmpty() },
+                                            preview = text,
+                                        )
+                                    } else {
+                                        thread
+                                    }
+                                },
+                        )
+                    }
+                }
+                publishItems()
+            }
+
+            "item/agentMessage/delta",
+            "item/plan/delta",
+            "item/reasoning/summaryTextDelta",
+            "item/commandExecution/outputDelta",
+            "item/fileChange/outputDelta",
+            -> {
+                val kind =
+                    when {
+                        method.contains("commandExecution") -> "commandExecution"
+                        method.contains("fileChange") -> "fileChange"
+                        method.contains("reasoning") -> "reasoning"
+                        method.contains("plan") -> "plan"
+                        else -> "agentMessage"
+                    }
+                reducer.delta(turnId, params.string("itemId"), kind, params.string("delta"), method.contains("outputDelta"))
+                publishItems()
+            }
+
+            "turn/diff/updated" -> {
+                reducer.put(ConversationItem("diff:$turnId", turnId, "fileChange", params.string("diff")))
+                publishItems()
+            }
+
+            "turn/plan/updated" -> {
+                val plan =
+                    params.array("plan").joinToString("\n") { value ->
+                        val row = value as? JsonObject
+                        "- ${row?.string("status")}: ${row?.string("step")}"
+                    }
+                reducer.put(ConversationItem("plan:$turnId", turnId, "plan", params.string("explanation") + "\n" + plan))
+                publishItems()
+            }
+
+            "error" -> {
+                mutableState.update {
+                    if (params["willRetry"] == JsonPrimitive(true)) {
+                        it.copy(executionStatus = "retrying")
+                    } else {
+                        it.copy(error = params.obj("error").string("message"))
+                    }
+                }
+            }
+
+            else -> {
+                retainUnknown(method, params)
+            }
+        }
+    }
+
+    private fun retainUnknown(
+        method: String,
+        params: JsonObject,
+    ) {
+        unknownNotifications.addLast(method to params.toString().take(8192))
+        while (unknownNotifications.size > 32) unknownNotifications.removeFirst()
+    }
+
+    private var publishJob: Job? = null
+
+    private fun publishItems() {
+        if (publishJob?.isActive == true) return
+        publishJob =
+            viewModelScope.launch {
+                delay(32.milliseconds)
+                mutableState.update { it.copy(items = reducer.snapshot()) }
+            }
+    }
+
+    private suspend fun handleRequest(
+        request: RpcEvent.ServerRequest,
+        client: RpcClient,
+    ) {
+        val supported =
+            setOf(
+                "item/commandExecution/requestApproval",
+                "item/fileChange/requestApproval",
+                "item/permissions/requestApproval",
+                "item/tool/requestUserInput",
+            )
+        if (request.method == "currentTime/read") {
+            client.respond(request.id, buildJsonObject { put("currentTimeAt", System.currentTimeMillis() / 1000) })
+            return
+        }
+        if (request.method !in supported) {
+            client.respondError(request.id, -32601, "Unsupported client request: ${request.method}")
+            mutableState.update { it.copy(error = message(R.string.client_unsupported_request) + request.method) }
+            return
+        }
+        val key = request.id.toString()
+        requests[key] = request
+        val params = request.params
+        val questions =
+            params.array("questions").mapNotNull { value ->
+                (value as? JsonObject)?.let {
+                    InputQuestion(
+                        it.string("id"),
+                        it.string("header"),
+                        it.string("question"),
+                        it.array("options").mapNotNull { option -> (option as? JsonObject)?.string("label") },
+                        it["isSecret"] == JsonPrimitive(true),
+                    )
+                }
+            }
+        val approval =
+            PendingApproval(
+                key,
+                params.string("threadId"),
+                request.method,
+                params.optional("command") ?: params.optional("reason") ?: request.method,
+                params.toString(),
+                questions,
+                if (request.method == "item/tool/requestUserInput") {
+                    emptyList()
+                } else {
+                    params
+                        .array("availableDecisions")
+                        .mapNotNull { (it as? JsonPrimitive)?.content }
+                        .filter { it in setOf("accept", "decline", "cancel") }
+                        .let { offered ->
+                            if (params["availableDecisions"] is JsonArray) {
+                                (offered + "decline" + "cancel").distinct()
+                            } else {
+                                listOf("accept", "decline", "cancel")
+                            }
+                        }
+                },
+            )
+        mutableState.update { it.copy(approvals = it.approvals.filterNot { pending -> pending.id == key } + approval) }
+    }
+
+    override fun approval(
+        id: String,
+        decision: String,
+    ) {
+        if (decision !in setOf("accept", "decline", "cancel")) return
+        val request = requests[id] ?: return
+        operation(independent = true) { client ->
+            val result =
+                if (request.method == "item/permissions/requestApproval") {
+                    buildJsonObject {
+                        put(
+                            "permissions",
+                            if (decision ==
+                                "accept"
+                            ) {
+                                request.params.obj("permissions")
+                            } else {
+                                JsonObject(emptyMap())
+                            },
+                        )
+                        put("scope", "turn")
+                    }
+                } else {
+                    buildJsonObject { put("decision", decision) }
+                }
+            client.respond(request.id, result)
+            requests.remove(id)
+            mutableState.update { it.copy(approvals = it.approvals.filterNot { item -> item.id == id }) }
+        }
+    }
+
+    override fun answer(
+        id: String,
+        answers: Map<String, String>,
+    ) {
+        val request = requests[id] ?: return
+        operation(independent = true) { client ->
+            client.respond(
+                request.id,
+                buildJsonObject {
+                    put(
+                        "answers",
+                        buildJsonObject {
+                            answers.forEach { (key, value) ->
+                                put(key, buildJsonObject { put("answers", JsonArray(listOf(JsonPrimitive(value)))) })
+                            }
+                        },
+                    )
+                },
+            )
+            requests.remove(id)
+            mutableState.update { it.copy(approvals = it.approvals.filterNot { item -> item.id == id }) }
+        }
+    }
+
+    override fun onCleared() {
+        rpc?.close()
+        credentials?.privateKey?.fill(0)
+    }
+}

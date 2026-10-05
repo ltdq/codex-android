@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome layer for themed launcher icons (see docs/brand-logo.md).
+
+  Only the ">_" silhouette, without aura or reflection, because the system tints this layer and
+  keeps only its alpha. Geometry matches ic_launcher_foreground.xml: the sidebar mark box scaled
+  1.5x from (33,33), with the same 3.6-unit round-capped strokes.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:name="mark_chevron_up"
+        android:pathData="M39,42 L49.5,52.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:name="mark_chevron_down"
+        android:pathData="M49.5,52.5 L39,63"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:name="mark_bar"
+        android:pathData="M55.5,64.5 L69,64.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+</vector>

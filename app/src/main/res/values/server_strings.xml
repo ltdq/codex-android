@@ -1,0 +1,24 @@
+<resources>
+    <string name="servers_title">远程服务器</string>
+    <string name="servers_description">管理项目使用的服务器。打开项目或创建会话时连接对应服务器。</string>
+    <string name="servers_empty">尚未添加远程服务器</string>
+    <string name="server_add">添加远程服务器</string>
+    <string name="server_name">服务器名称</string>
+    <string name="server_endpoint">%1$s@%2$s:%3$d</string>
+    <string name="server_edit">编辑</string>
+    <string name="server_edit_title">编辑远程服务器</string>
+    <string name="server_remove">移除服务器</string>
+    <string name="server_remove_title">移除 %1$s？</string>
+    <string name="server_remove_description">移除此设备保存的服务器、凭据及关联项目。远程文件和会话不会删除。</string>
+    <string name="server_save">保存服务器</string>
+    <string name="server_credentials">凭据加密保存在此设备。编辑同一服务器账户时，留空沿用已保存的凭据。</string>
+    <string name="project_create">创建项目</string>
+    <string name="project_name">项目名称（可选）</string>
+    <string name="project_directory">远程目录（绝对路径）</string>
+    <string name="project_server">服务器</string>
+    <string name="project_existing">已有项目</string>
+    <string name="project_new_description">为远程目录选择服务器，之后可在项目中创建会话。</string>
+    <string name="session_new_description">选择项目，或指定服务器和远程目录创建会话。</string>
+    <string name="project_server_pair">%1$s — %2$s</string>
+    <string name="session_create">创建会话</string>
+</resources>

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Foreground layer of the adaptive launcher icon (see docs/brand-logo.md).
+
+  Same composition as the in-app CodexLogo tile: the ">_" mark mapped from the sidebar's 28-unit
+  mark box onto the adaptive icon's visible 72-unit viewport (`launcher = 33 + 1.5 * design`), a
+  flat white mark, and a hard-edged 45-degree long shadow like the reference logo
+  (github.com/mygod/vpnhotspot): the mark's silhouette swept towards the lower-trailing corner in a
+  flat darker tile tone. The sweep is long enough that its far edge leaves the visible viewport, so
+  the shadow simply runs out of the mask instead of ending inside it.
+
+  The shadow runs past the 66-unit safe circle and is clipped by the launcher mask, exactly like
+  the reference; only the mark's ink is required to stay inside the safe circle.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Long shadow: the mark swept 75 units along (0.707, 0.707) in the flat shadow tone. -->
+    <path
+        android:name="shadow_chevron_up"
+        android:pathData="M37.727,43.273 L101.26,106.806 A1.8,1.8 0 0 0 103.806,104.26 L40.273,40.727 A1.8,1.8 0 0 0 37.727,43.273 Z"
+        android:fillColor="#FF363D46" />
+    <path
+        android:name="shadow_chevron_down"
+        android:pathData="M37.727,61.727 A1.8,1.8 0 0 0 37.727,64.273 L90.76,117.306 A1.8,1.8 0 0 0 93.306,117.306 L103.806,106.806 A1.8,1.8 0 0 0 103.806,104.26 L50.773,51.227 A1.8,1.8 0 0 0 48.227,51.227 Z"
+        android:fillColor="#FF363D46" />
+    <path
+        android:name="shadow_bar"
+        android:pathData="M55.5,62.7 A1.8,1.8 0 0 0 54.227,65.773 L107.26,118.806 A1.8,1.8 0 0 0 108.533,119.333 L122.033,119.333 A1.8,1.8 0 0 0 123.306,116.26 L70.273,63.227 A1.8,1.8 0 0 0 69,62.7 Z"
+        android:fillColor="#FF363D46" />
+
+    <!-- The mark: flat white round-capped strokes, drawn on top of its shadow. -->
+    <path
+        android:name="mark_chevron_up"
+        android:pathData="M39,42 L49.5,52.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:name="mark_chevron_down"
+        android:pathData="M49.5,52.5 L39,63"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:name="mark_bar"
+        android:pathData="M55.5,64.5 L69,64.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+</vector>

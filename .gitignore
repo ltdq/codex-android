@@ -1,0 +1,23 @@
+# Local build state and generated output
+.gradle/
+.kotlin/
+build/
+out/
+.externalNativeBuild/
+.cxx/
+captures/
+.cache/
+
+# Local historical references, including an independent upstream Git checkout
+/reference/
+
+# IDE state
+.idea/
+*.iml
+
+# Machine-specific Android settings
+local.properties
+
+# OS metadata
+.DS_Store
+Thumbs.db

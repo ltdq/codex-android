@@ -1,0 +1,7 @@
+<resources>
+    <string name="client_invalid_profile">请输入有效的服务器地址、端口、用户名和 Codex 可执行文件路径。</string>
+    <string name="client_absolute_cwd">工作目录必须是远程服务器上的绝对路径。</string>
+    <string name="client_credentials_required">请输入 SSH 密码或导入私钥。</string>
+    <string name="client_disconnected">连接已断开，远程任务可能仍在运行。</string>
+    <string name="client_unsupported_request">当前客户端不支持此请求： </string>
+</resources>
