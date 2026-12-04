@@ -1,13 +1,11 @@
 package com.cy.codex.ui.styles
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.MutatePriority
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateOffset
+import androidx.compose.animation.core.animateSize
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,18 +26,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -49,21 +51,22 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TooltipState
-import top.yukonga.miuix.kmp.basic.rememberTooltipState
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
@@ -71,58 +74,54 @@ import kotlin.math.roundToInt
 /** Lets the cursor cross the gap between the rail and preview before dismissal. */
 private const val HOVER_EXIT_DELAY_MILLIS = 240L
 
-/** Hover-label transition: quick fade with a slight pop, matched on exit. */
-private const val HOVER_LABEL_MILLIS = 120
-
-/**
- * Persistent tooltip state coordinates triggers and overlay; rendering in the workspace keeps
- * the preview aligned with the docked list under the same insets.
- */
 @Stable
-internal class NavigationSecondaryMenuState(
-    val tooltipState: TooltipState,
-    internal val railHoverSource: MutableInteractionSource,
-    internal val menuHoverSource: MutableInteractionSource,
-) {
-    fun dismiss() = tooltipState.dismiss()
+internal class NavigationIconAnchor {
+    var tile by mutableStateOf(Rect.Zero)
+    var icon by mutableStateOf(Rect.Zero)
+    val bounds: Rect get() = if (icon.isEmpty) tile else icon
 }
 
-/**
- * Touch previews require explicit dismissal; mouse previews close after leaving both hover regions.
- */
+internal val LocalNavigationIconAnchor = staticCompositionLocalOf<NavigationIconAnchor?> { null }
+
+@Stable
+internal class NavigationSecondaryMenuState {
+    val visible = MutableTransitionState(false)
+    var anchor by mutableStateOf<NavigationIconAnchor?>(null)
+        private set
+    var openedByHover by mutableStateOf(false)
+        private set
+    val railHoverSource = MutableInteractionSource()
+    val menuHoverSource = MutableInteractionSource()
+
+    fun show(
+        trigger: NavigationIconAnchor,
+        hover: Boolean,
+    ) {
+        anchor = trigger
+        openedByHover = hover
+        visible.targetState = true
+    }
+
+    fun dismiss() {
+        visible.targetState = false
+    }
+}
+
 @Composable
 internal fun rememberNavigationSecondaryMenuState(previewEnabled: Boolean): NavigationSecondaryMenuState {
-    val tooltipState = rememberTooltipState(isPersistent = true)
-    val railHoverSource = remember { MutableInteractionSource() }
-    val menuHoverSource = remember { MutableInteractionSource() }
-    val state =
-        remember(tooltipState, railHoverSource, menuHoverSource) {
-            NavigationSecondaryMenuState(tooltipState, railHoverSource, menuHoverSource)
+    val state = remember { NavigationSecondaryMenuState() }
+    val railHovered by state.railHoverSource.collectIsHoveredAsState()
+    val menuHovered by state.menuHoverSource.collectIsHoveredAsState()
+    LaunchedEffect(state.visible.targetState, state.openedByHover, railHovered, menuHovered) {
+        if (state.visible.targetState && state.openedByHover && !railHovered && !menuHovered) {
+            delay(HOVER_EXIT_DELAY_MILLIS)
+            state.dismiss()
         }
-
-    val railHovered by railHoverSource.collectIsHoveredAsState()
-    val menuHovered by menuHoverSource.collectIsHoveredAsState()
-    val previewVisible = tooltipState.isVisible
-
-    var openedByHover by remember { mutableStateOf(false) }
-    LaunchedEffect(previewVisible, railHovered) {
-        // Arm only for a visible hover preview, so later touch previews do not inherit dismissal.
-        if (previewVisible && railHovered) openedByHover = true
     }
-    LaunchedEffect(previewVisible) {
-        if (!previewVisible) openedByHover = false
-    }
-    LaunchedEffect(previewVisible, railHovered, menuHovered, openedByHover) {
-        if (!previewVisible || !openedByHover || railHovered || menuHovered) return@LaunchedEffect
-        delay(HOVER_EXIT_DELAY_MILLIS)
-        tooltipState.dismiss()
-    }
-
     LaunchedEffect(previewEnabled) {
-        if (!previewEnabled) tooltipState.dismiss()
+        if (!previewEnabled) state.dismiss()
     }
-
-    BackHandler(enabled = previewVisible) { tooltipState.dismiss() }
+    BackHandler(enabled = state.visible.targetState) { state.dismiss() }
     return state
 }
 
@@ -143,68 +142,55 @@ internal fun NavigationSecondaryMenuOptionTrigger(
     onActivate: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val tooltipState = state.tooltipState
-    val scope = rememberCoroutineScope()
+    val anchor = remember { NavigationIconAnchor() }
     val longClickLabel = stringResource(R.string.nav_show_secondary_menu)
     val triggerModifier =
         Modifier
-            .pointerInput(tooltipState, enabled) {
+            .onGloballyPositioned { anchor.tile = it.boundsInWindow() }
+            .pointerInput(state, enabled) {
                 if (!enabled) return@pointerInput
-                coroutineScope {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            if (event.changes[0].type == PointerType.Mouse &&
-                                event.type == PointerEventType.Enter &&
-                                !tooltipState.isVisible
-                            ) {
-                                this@coroutineScope.launch { tooltipState.show(MutatePriority.UserInput) }
-                            }
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (event.changes.first().type == PointerType.Mouse && event.type == PointerEventType.Enter) {
+                            state.show(anchor, hover = true)
                         }
                     }
                 }
-            }.pointerInput(tooltipState, enabled) {
+            }.pointerInput(state, enabled) {
                 if (!enabled) return@pointerInput
-                coroutineScope {
-                    awaitEachGesture {
-                        val pass = PointerEventPass.Initial
-                        val inputType = awaitFirstDown(pass = pass).type
-                        if (inputType == PointerType.Touch || inputType == PointerType.Stylus) {
-                            try {
-                                withTimeout(viewConfiguration.longPressTimeoutMillis) {
-                                    waitForUpOrCancellation(pass = pass)
-                                }
-                            } catch (_: PointerEventTimeoutCancellationException) {
-                                // Consume the release so long press does not also activate the tile.
-                                this@coroutineScope.launch { tooltipState.show(MutatePriority.UserInput) }
-                                val changes = awaitPointerEvent(pass = pass).changes
-                                for (i in changes.indices) {
-                                    changes[i].consume()
-                                }
+                awaitEachGesture {
+                    val pass = PointerEventPass.Initial
+                    val inputType = awaitFirstDown(pass = pass).type
+                    if (inputType == PointerType.Touch || inputType == PointerType.Stylus) {
+                        try {
+                            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                                waitForUpOrCancellation(pass = pass)
                             }
+                        } catch (_: PointerEventTimeoutCancellationException) {
+                            state.show(anchor, hover = false)
+                            val changes = awaitPointerEvent(pass = pass).changes
+                            changes.forEach { it.consume() }
                         }
                     }
                 }
-            }.pointerInput(tooltipState) {
+            }.pointerInput(state) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press && tooltipState.isVisible) {
-                            // Dismiss before the overlay can treat this as an outside tap.
-                            tooltipState.dismiss()
-                        }
+                        if (event.type == PointerEventType.Press) state.dismiss()
                     }
                 }
             }.then(
                 if (enabled) {
                     Modifier.semantics(mergeDescendants = true) {
                         onClick {
-                            tooltipState.dismiss()
+                            state.dismiss()
                             onActivate()
                             true
                         }
                         onLongClick(label = longClickLabel) {
-                            scope.launch { tooltipState.show() }
+                            state.show(anchor, hover = false)
                             true
                         }
                     }
@@ -212,7 +198,7 @@ internal fun NavigationSecondaryMenuOptionTrigger(
                     Modifier
                 },
             )
-    Box(triggerModifier) { content() }
+    CompositionLocalProvider(LocalNavigationIconAnchor provides anchor) { Box(triggerModifier) { content() } }
 }
 
 /** Consume the long-press release so the header does not toggle the docked list. */
@@ -249,11 +235,12 @@ internal fun NavigationSecondaryMenuOverlay(
     style: GlassCardStyle,
     panelWidth: Dp,
     windowInsets: WindowInsets,
+    interactive: Boolean = true,
     menuContent: @Composable BoxScope.() -> Unit,
 ) {
-    val tooltipState = state.tooltipState
+    val anchor = state.anchor ?: return
     Box(Modifier.fillMaxSize()) {
-        if (tooltipState.isVisible) {
+        if (interactive && state.visible.targetState) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -261,20 +248,9 @@ internal fun NavigationSecondaryMenuOverlay(
                     .pointerInput(state) { detectTapGestures { state.dismiss() } },
             )
         }
-        AnimatedVisibility(
-            visibleState = tooltipState.transition,
-            enter =
-                fadeIn(tween(HOVER_LABEL_MILLIS)) +
-                    scaleIn(
-                        animationSpec = tween(HOVER_LABEL_MILLIS),
-                        initialScale = 0.96f,
-                    ),
-            exit =
-                fadeOut(tween(HOVER_LABEL_MILLIS)) +
-                    scaleOut(
-                        animationSpec = tween(HOVER_LABEL_MILLIS),
-                        targetScale = 0.96f,
-                    ),
+        AnchoredNavigationPopup(
+            visible = state.visible,
+            anchor = anchor,
             modifier =
                 Modifier
                     .windowInsetsPadding(
@@ -288,7 +264,11 @@ internal fun NavigationSecondaryMenuOverlay(
         ) {
             GlassCard(
                 style = style,
-                modifier = Modifier.fillMaxSize().hoverable(state.menuHoverSource),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .testTag("navigation_preview_surface")
+                        .hoverable(state.menuHoverSource, enabled = interactive),
                 cornerRadius = layout.cardCornerRadius,
             ) {
                 Box(Modifier.fillMaxSize(), content = menuContent)
@@ -326,36 +306,19 @@ internal fun GlassHoverLabel(
     }
 }
 
-/** One hovered label per shell; keyed by the tile's content description. */
 @Stable
-internal class NavigationHoverState {
-    internal val hoveredKey = mutableStateOf<String?>(null)
-    internal val anchorBounds = mutableStateOf(Rect.Zero)
-
-    internal fun enter(
-        key: String,
-        bounds: Rect,
-    ) {
-        hoveredKey.value = key
-        anchorBounds.value = bounds
-    }
-
-    internal fun move(
-        key: String,
-        bounds: Rect,
-    ) {
-        if (hoveredKey.value == key) anchorBounds.value = bounds
-    }
-
-    internal fun exit(key: String) {
-        if (hoveredKey.value == key) hoveredKey.value = null
-    }
+internal class NavigationHoverLabel(
+    val text: String,
+    val anchor: NavigationIconAnchor,
+) {
+    val visible = MutableTransitionState(false)
 }
 
-/**
- * Wraps a rail tile and reports hover with window bounds; the pill itself renders in
- * [NavigationHoverLabels] at the shell root so it escapes the rail's clip and z order.
- */
+@Stable
+internal class NavigationHoverState {
+    val labels = mutableStateListOf<NavigationHoverLabel>()
+}
+
 @Composable
 internal fun NavigationItemHoverLabel(
     text: String,
@@ -363,59 +326,106 @@ internal fun NavigationItemHoverLabel(
     content: @Composable () -> Unit,
 ) {
     val hoverState = LocalNavigationHover.current
+    val anchor = LocalNavigationIconAnchor.current
+    if (hoverState == null || anchor == null) {
+        content()
+        return
+    }
+    val label = remember(text, anchor) { NavigationHoverLabel(text, anchor) }
     val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
-    var bounds by remember { mutableStateOf(Rect.Zero) }
-    Box(
-        Modifier
-            .onGloballyPositioned {
-                bounds = it.boundsInWindow()
-                hoverState?.move(text, bounds)
-            }.hoverable(source),
-    ) {
-        content()
+    DisposableEffect(hoverState, label) {
+        hoverState.labels.add(label)
+        onDispose { hoverState.labels.remove(label) }
     }
-    LaunchedEffect(enabled, hovered, text) {
-        if (hoverState == null) return@LaunchedEffect
-        if (enabled && hovered) hoverState.enter(text, bounds) else hoverState.exit(text)
-    }
-    DisposableEffect(text) {
-        onDispose { hoverState?.exit(text) }
-    }
+    LaunchedEffect(label, enabled, hovered) { label.visible.targetState = enabled && hovered }
+    Box(Modifier.hoverable(source, enabled = enabled)) { content() }
 }
 
-/**
- * Renders the hovered rail label above every card. The host Box tracks its own window origin
- * so the tile's window bounds map into local placement coordinates.
- */
 @Composable
 internal fun NavigationHoverLabels(
     state: NavigationHoverState,
     backdrop: Backdrop?,
 ) {
     val density = LocalDensity.current
-    var hostOrigin by remember { mutableStateOf(Offset.Zero) }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { hostOrigin = it.positionInWindow() },
-    ) {
-        val text = state.hoveredKey.value ?: return@Box
-        val bounds = state.anchorBounds.value
-        if (bounds.isEmpty) return@Box
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var host by remember { mutableStateOf(Rect.Zero) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { host = it.boundsInWindow() }) {
+        state.labels.forEach { label ->
+            key(label) {
+                val bounds = label.anchor.tile
+                if (!bounds.isEmpty && (label.visible.targetState || !label.visible.isIdle)) {
+                    Box(
+                        Modifier
+                            .offset {
+                                val start = if (rtl) host.right - bounds.left else bounds.right - host.left
+                                IntOffset(
+                                    x = start.roundToInt() + HoverLabelSpacing.roundToPx(),
+                                    y = (bounds.top - host.top).roundToInt(),
+                                )
+                            }.height(with(density) { bounds.height.toDp() }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnchoredNavigationPopup(label.visible, label.anchor) {
+                            GlassHoverLabel(text = label.text, backdrop = backdrop)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Track the destination on an untransformed parent so it stays fixed while the child travels. */
+@Composable
+private fun AnchoredNavigationPopup(
+    visible: MutableTransitionState<Boolean>,
+    anchor: NavigationIconAnchor,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (!visible.targetState && visible.isIdle) return
+    var destination by remember { mutableStateOf(Rect.Zero) }
+    val transition = rememberTransition(visible, label = "navigationPopup")
+    val source = anchor.bounds
+    val center =
+        transition.animateOffset(
+            transitionSpec = { folmeSpring(damping = 0.8f, response = if (targetState) 0.25f else 0.4f) },
+            label = "center",
+        ) { shown -> if (shown && !destination.isEmpty) destination.center else source.center }
+    val dimensions =
+        transition.animateSize(
+            transitionSpec = { folmeSpring(damping = 0.8f, response = if (targetState) 0.4f else 0.28f) },
+            label = "size",
+        ) { shown -> if (shown && !destination.isEmpty) destination.size else source.size }
+    val opacity =
+        transition.animateFloat(
+            transitionSpec = { folmeSpring(damping = 1f, response = 0.18f) },
+            label = "opacity",
+        ) { shown -> if (shown) 1f else 0f }
+    Box(modifier, propagateMinConstraints = true) {
         Box(
-            Modifier
-                .offset {
-                    IntOffset(
-                        x =
-                            (bounds.right - hostOrigin.x).roundToInt() +
-                                HoverLabelSpacing.roundToPx(),
-                        y = (bounds.top - hostOrigin.y).roundToInt(),
-                    )
-                }.height(with(density) { bounds.height.toDp() }),
-            contentAlignment = Alignment.Center,
+            Modifier.onGloballyPositioned {
+                destination = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+            },
+            propagateMinConstraints = true,
         ) {
-            GlassHoverLabel(text = text, backdrop = backdrop)
+            Box(
+                Modifier.graphicsLayer {
+                    val end = destination
+                    if (end.isEmpty) {
+                        alpha = 0f
+                    } else {
+                        val size = dimensions.value
+                        translationX = center.value.x - end.center.x
+                        translationY = center.value.y - end.center.y
+                        scaleX = (size.width / end.width).coerceAtLeast(0.01f)
+                        scaleY = (size.height / end.height).coerceAtLeast(0.01f)
+                        alpha = opacity.value.coerceIn(0f, 1f)
+                    }
+                },
+                propagateMinConstraints = true,
+            ) { content() }
         }
     }
 }

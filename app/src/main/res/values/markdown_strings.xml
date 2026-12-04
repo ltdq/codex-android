@@ -6,4 +6,10 @@
     <string name="markdown_copy_link">复制链接</string>
     <string name="markdown_close">关闭</string>
     <string name="markdown_literal_fallback">内容较复杂，已保留原文显示。</string>
+    <string name="markdown_previous_page">上一页</string>
+    <string name="markdown_next_page">下一页</string>
+    <string name="markdown_page">%1$d / %2$d</string>
+    <string name="markdown_save_text">保存全文</string>
+    <string name="markdown_save_failed">保存失败：%1$s</string>
+    <string name="markdown_jump_page">跳转到页</string>
 </resources>

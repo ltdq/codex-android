@@ -36,6 +36,8 @@ data class ModelOption(
     val id: String,
     val label: String,
     val efforts: List<String> = emptyList(),
+    val defaultEffort: String? = null,
+    val isDefault: Boolean = false,
 )
 
 data class ConversationItem(
@@ -45,14 +47,21 @@ data class ConversationItem(
     val text: String,
     val details: String = "",
     val status: String = "",
+    val filePaths: List<String> = emptyList(),
+)
+
+data class InputOption(
+    val label: String,
+    val description: String,
 )
 
 data class InputQuestion(
     val id: String,
     val header: String,
     val question: String,
-    val options: List<String> = emptyList(),
+    val options: List<InputOption> = emptyList(),
     val secret: Boolean = false,
+    val allowsOther: Boolean = false,
 )
 
 data class PendingApproval(
@@ -63,6 +72,16 @@ data class PendingApproval(
     val details: String,
     val questions: List<InputQuestion> = emptyList(),
     val decisions: List<String> = listOf("accept", "decline", "cancel"),
+    val decisionLabels: Map<String, String> = emptyMap(),
+    val command: String? = null,
+    val itemId: String? = null,
+    val turnId: String? = null,
+)
+
+data class DeviceLogin(
+    val id: String,
+    val url: String,
+    val code: String,
 )
 
 data class ClientState(
@@ -79,6 +98,7 @@ data class ClientState(
     val serverVersion: String = "",
     val account: String = "",
     val requiresLogin: Boolean = false,
+    val loginChallenge: DeviceLogin? = null,
     val threads: List<ThreadSummary> = emptyList(),
     val selectedThreadId: String? = null,
     val items: List<ConversationItem> = emptyList(),
@@ -103,6 +123,12 @@ interface ClientActions {
         privateKey: ByteArray?,
         passphrase: String,
     )
+
+    fun connectServer(id: String)
+
+    fun startLogin()
+
+    fun cancelLogin()
 
     fun removeServer(id: String)
 
@@ -144,6 +170,10 @@ interface ClientActions {
 
     fun selectThread(id: String)
 
+    fun renameThread(name: String)
+
+    fun archiveThread()
+
     fun newThread()
 
     fun selectModel(id: String)
@@ -151,6 +181,17 @@ interface ClientActions {
     fun selectEffort(effort: String)
 
     fun updateDraft(text: String)
+
+    fun updateDraft(
+        serverId: String,
+        threadId: String,
+        text: String,
+    )
+
+    fun sendDraft(
+        serverId: String,
+        threadId: String,
+    )
 
     fun send(text: String)
 

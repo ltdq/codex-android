@@ -15,6 +15,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
@@ -134,14 +135,20 @@ object SshTransport {
                                 host: String,
                                 port: Int,
                             ): Socket {
-                                val network = Socket()
-                                networkSocket.set(network)
-                                if (!continuation.isActive) {
-                                    network.close()
-                                    throw IOException("SSH connection cancelled")
+                                var failure: IOException? = null
+                                for (address in InetAddress.getAllByName(host)) {
+                                    val network = Socket()
+                                    networkSocket.set(network)
+                                    try {
+                                        if (!continuation.isActive) throw IOException("SSH connection cancelled")
+                                        network.connect(InetSocketAddress(address, port), 10_000)
+                                        return network
+                                    } catch (error: IOException) {
+                                        network.close()
+                                        failure = error
+                                    }
                                 }
-                                network.connect(InetSocketAddress(host, port), 15_000)
-                                return network
+                                throw failure ?: IOException("No SSH address for $host")
                             }
 
                             override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
@@ -150,8 +157,8 @@ object SshTransport {
                         },
                     )
                     session.setConfig("StrictHostKeyChecking", "yes")
-                    session.setConfig("PreferredAuthentications", "publickey,password")
-                    session.setPassword(credentials.password.toByteArray(Charsets.UTF_8))
+                    session.setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive")
+                    if (credentials.password.isNotEmpty()) session.setPassword(credentials.password)
                     session.serverAliveInterval = 15_000
                     session.serverAliveCountMax = 4
                     session.connect(15_000)
@@ -160,22 +167,30 @@ object SshTransport {
                     val marker = ByteArray(24).also(SecureRandom()::nextBytes)
                     val markerText = Base64.getUrlEncoder().withoutPadding().encodeToString(marker)
                     channel.setCommand(proxyCommand(profile.codexCommand, markerText))
-                    // Drain stderr without retaining shell output or credentials in diagnostics.
-                    channel.setErrStream(
-                        object : OutputStream() {
-                            override fun write(value: Int) = Unit
-
-                            override fun write(
-                                bytes: ByteArray,
-                                offset: Int,
-                                length: Int,
-                            ) = Unit
-                        },
-                    )
+                    channel.setErrStream(OutputStream.nullOutputStream())
                     val input = channel.inputStream
                     val output = channel.outputStream
                     channel.connect(15_000)
                     consumeMarker(input, markerText.toByteArray(Charsets.US_ASCII))
+                    when (input.read()) {
+                        '1'.code -> {
+                            throw IOException("Codex executable not found. Set its absolute path in the server settings.")
+                        }
+
+                        '2'.code -> {
+                            throw IOException(
+                                "Cannot start the Codex daemon. Run ‘codex app-server daemon start’ on the server for details.",
+                            )
+                        }
+
+                        '0'.code -> {
+                            Unit
+                        }
+
+                        else -> {
+                            throw IOException("Remote Codex startup was interrupted")
+                        }
+                    }
                     val connection = WebSocketConnection(input, output, ::closeSession)
                     socket.set(connection)
                     connection.handshake()
@@ -203,31 +218,22 @@ object SshTransport {
         codexCommand: String,
         marker: String,
     ): String {
-        val executable = shellQuote(codexCommand)
+        // sshd executes this command with the account's shell, which may be fish. Keep the
+        // launcher portable and let /bin/sh interpret the script after the login PATH is loaded.
         val script =
             $$"""
-            set -eu
-            PATH="$HOME/.local/bin:$PATH"; export PATH
-            command -v $$executable >/dev/null || { echo 'Codex executable not found' >&2; exit 127; }
-            control="${CODEX_HOME:-$HOME/.codex}/app-server-control"
-            if [ ! -S "$control/app-server-control.sock" ]; then
-                (unmask 077; mkdir -p "$control"; nohup $$executable app-server --listen Unix:// </dev/null >>"$control/android-bootstrap.log" 2>&1 &)
-                attempt=0
-                while [ ! -S "$control/app-server-control.sock" ]; do
-                    attempt=$((attempt + 1))
-                    [ "$attempt" -lt 100 ] || { echo 'App-server socket unavailable' >&2; exit 1; }
-                    sleep 0.1
-                done
-            fi
-            printf '%s' $${shellQuote(marker)}
-            exec $$executable app-server proxy
+            PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:/opt/homebrew/bin"
+            export PATH
+            if ! command -v "$1" >/dev/null; then printf '%s1' "$2"; exit 127; fi
+            if ! "$1" app-server daemon start </dev/null >/dev/null; then printf '%s2' "$2"; exit 1; fi
+            printf '%s0' "$2"
+            exec "$1" app-server proxy
             """.trimIndent()
-        val inner = "exec /bin/sh -c ${shellQuote(script)}"
-        // The login shell supplies PATH-managed installations; its stdout is marker-delimited.
-        return $$"exec \"${SHELL:-/bin/sh}\" -l -i -c $${shellQuote(inner)}"
+        val inner = "exec /bin/sh -c ${shellQuote(script)} sh ${shellQuote(codexCommand)} ${shellQuote(marker)}"
+        return "exec \"\$SHELL\" -lc ${shellQuote(inner)}"
     }
 
-    internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
 
     internal fun consumeMarker(
         input: InputStream,

@@ -7,6 +7,7 @@ import android.util.Base64
 import androidx.core.content.edit
 import com.cy.codex.protocol.array
 import com.cy.codex.protocol.obj
+import com.cy.codex.protocol.optional
 import com.cy.codex.protocol.string
 import com.cy.codex.remote.SshCredentials
 import com.cy.codex.remote.SshProfile
@@ -67,12 +68,28 @@ internal class ConnectionStore(
                     row.string("serverId"),
                 )
             }
-        return ClientState(servers = servers, projects = projects, threads = threads)
+        val server = servers.find { it.id == catalog.string("activeServer") }
+        val project = projects.find { it.id == catalog.string("selectedProject") && it.serverId == server?.id }
+        val thread = catalog.optional("selectedThread")?.takeIf { project != null }
+        return ClientState(
+            servers = servers,
+            projects = projects,
+            threads = threads,
+            activeServerId = server?.id,
+            selectedProjectId = project?.id,
+            selectedThreadId = thread,
+            cwd = project?.cwd.orEmpty(),
+            profile = server?.profile ?: SshProfile(host = "", username = ""),
+            draft = draft(server?.id, thread),
+        )
     }
 
     fun saveCatalog(state: ClientState) {
         val catalog =
             buildJsonObject {
+                state.activeServerId?.let { put("activeServer", it) }
+                state.selectedProjectId?.let { put("selectedProject", it) }
+                state.selectedThreadId?.let { put("selectedThread", it) }
                 put(
                     "servers",
                     JsonArray(
@@ -123,6 +140,22 @@ internal class ConnectionStore(
                 )
             }
         preferences.edit { putString("catalog", catalog.toString()) }
+    }
+
+    fun draft(
+        server: String?,
+        thread: String?,
+    ): String = if (server == null || thread == null) "" else preferences.getString("draft/$server/$thread", "").orEmpty()
+
+    fun saveDraft(
+        server: String,
+        thread: String,
+        value: String,
+    ) {
+        preferences.edit {
+            val key = "draft/$server/$thread"
+            if (value.isEmpty()) remove(key) else putString(key, value)
+        }
     }
 
     private fun migrateLegacy() {
@@ -202,6 +235,11 @@ internal class ConnectionStore(
 
     fun removeCredentials(serverId: String) {
         credentialsFile(serverId).delete()
+        preferences.edit {
+            preferences.all.keys
+                .filter { it.startsWith("draft/$serverId/") }
+                .forEach(::remove)
+        }
     }
 
     fun credentials(serverId: String): SshCredentials? {

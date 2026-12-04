@@ -23,7 +23,7 @@ class WebSocketConnection(
 ) : Closeable {
     private val closed = AtomicBoolean()
     private val writeLock = Any()
-    private var messageLimit = MAX_MESSAGE_BYTES
+    private var frameLimit = DEFAULT_FRAME_BYTES
 
     @Volatile var lastPongNanos: Long = System.nanoTime()
         private set
@@ -77,17 +77,25 @@ class WebSocketConnection(
         headers["x-codex-websocket-max-unfragmented-message-bytes"]?.let {
             val limit = it.toLongOrNull() ?: throw IOException("Invalid WebSocket size limit")
             if (limit <= 0) throw IOException("Invalid WebSocket size limit")
-            messageLimit = minOf(limit, MAX_MESSAGE_BYTES.toLong()).toInt()
+            frameLimit = minOf(limit, DEFAULT_FRAME_BYTES.toLong()).toInt()
         }
     }
 
     fun sendText(text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
-        if (bytes.size > messageLimit) throw IOException("Message exceeds server WebSocket limit")
-        sendFrame(1, bytes)
+        require(bytes.size <= MAX_MESSAGE_BYTES) { "Outgoing WebSocket message exceeds 64 MiB" }
+        synchronized(writeLock) {
+            var offset = 0
+            do {
+                val length = minOf(bytes.size - offset, frameLimit)
+                writeFrame(if (offset == 0) 1 else 0, bytes, offset, length, final = offset + length == bytes.size)
+                offset += length
+            } while (offset < bytes.size)
+            output.flush()
+        }
     }
 
-    fun ping() = sendFrame(9, ByteArray(0))
+    fun ping() = sendControlFrame(9, ByteArray(0))
 
     /** Single reader only. Control frames may appear between UTF-8 fragments. */
     fun readText(): String {
@@ -117,7 +125,7 @@ class WebSocketConnection(
             if (length > MAX_MESSAGE_BYTES ||
                 (opcode < 8 && length + (fragments?.size() ?: 0) > MAX_MESSAGE_BYTES)
             ) {
-                throw IOException("Incoming WebSocket message exceeds 16 MiB")
+                throw IOException("Incoming WebSocket message exceeds 64 MiB")
             }
             val payload = ByteArray(length.toInt())
             var offset = 0
@@ -141,13 +149,13 @@ class WebSocketConnection(
                         decodeUtf8(payload.copyOfRange(2, payload.size))
                     }
                     use {
-                        sendFrame(8, payload)
+                        sendControlFrame(8, payload)
                     }
                     throw EOFException("Remote WebSocket closed")
                 }
 
                 9 -> {
-                    sendFrame(10, payload)
+                    sendControlFrame(10, payload)
                 }
 
                 10 -> {
@@ -173,35 +181,47 @@ class WebSocketConnection(
         }
     }
 
-    private fun sendFrame(
+    private fun sendControlFrame(
         opcode: Int,
         payload: ByteArray,
     ) = synchronized(writeLock) {
+        writeFrame(opcode, payload, 0, payload.size, final = true)
+        output.flush()
+    }
+
+    private fun writeFrame(
+        opcode: Int,
+        payload: ByteArray,
+        offset: Int,
+        length: Int,
+        final: Boolean,
+    ) {
         if (closed.get()) throw IOException("WebSocket is closed")
         val mask = ByteArray(4).also(random::nextBytes)
-        output.write(0x80 or opcode)
+        output.write(if (final) 0x80 or opcode else opcode)
         when {
-            payload.size < 126 -> {
-                output.write(0x80 or payload.size)
+            length < 126 -> {
+                output.write(0x80 or length)
             }
 
-            payload.size <= 65_535 -> {
+            length <= 65_535 -> {
                 output.write(0x80 or 126)
-                output.write(payload.size ushr 8)
-                output.write(payload.size and 255)
+                output.write(length ushr 8)
+                output.write(length and 255)
             }
 
             else -> {
                 output.write(0x80 or 127)
                 for (shift in 56 downTo 0 step 8) {
-                    output.write(((payload.size.toLong() ushr shift) and 255).toInt())
+                    output.write(((length.toLong() ushr shift) and 255).toInt())
                 }
             }
         }
         output.write(mask)
-        val masked = ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }
-        output.write(masked)
-        output.flush()
+        for (i in 0 until length) {
+            payload[offset + i] = (payload[offset + i].toInt() xor mask[i % 4].toInt()).toByte()
+        }
+        output.write(payload, offset, length)
     }
 
     override fun close() {
@@ -223,6 +243,7 @@ class WebSocketConnection(
             .toString()
 
     companion object {
-        private const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+        private const val DEFAULT_FRAME_BYTES = 16 * 1024 * 1024
+        private const val MAX_MESSAGE_BYTES = 64 * 1024 * 1024
     }
 }

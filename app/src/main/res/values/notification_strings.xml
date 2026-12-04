@@ -1,0 +1,14 @@
+<resources>
+    <string name="notification_connection_channel">SSH 连接</string>
+    <string name="notification_request_channel">人工审核与回答</string>
+    <string name="notification_connected">SSH 已连接</string>
+    <string name="notification_connecting">正在连接 SSH</string>
+    <string name="notification_approval">Codex 需要你的确认</string>
+    <string name="notification_input">Codex 有问题需要你回答</string>
+    <string name="notification_review">点按查看并处理请求</string>
+    <string name="notification_expired">请求已处理或连接已结束。</string>
+    <string name="notification_settings">通知</string>
+    <string name="network_settings">应用权限</string>
+    <string name="notification_settings_summary">管理 SSH 连接、审批和提问通知。</string>
+    <string name="network_settings_summary">在系统应用设置中管理本地网络访问权限。</string>
+</resources>

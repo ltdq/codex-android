@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -105,7 +105,7 @@ class RpcClient(
         val deferred = CompletableDeferred<JsonElement>()
         pending[id] = deferred
         try {
-            return withTimeout(timeoutMillis.milliseconds) {
+            return withTimeoutOrNull(timeoutMillis.milliseconds) {
                 send(
                     buildJsonObject {
                         put("id", id)
@@ -114,7 +114,7 @@ class RpcClient(
                     },
                 )
                 deferred.await()
-            }
+            } ?: throw IOException("RPC request timed out: $method")
         } finally {
             pending.remove(id)
         }

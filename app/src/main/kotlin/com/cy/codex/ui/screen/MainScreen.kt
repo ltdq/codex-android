@@ -1,5 +1,6 @@
 package com.cy.codex.ui.screen
 
+import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,15 +22,21 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -45,6 +52,9 @@ import com.cy.codex.ui.component.NavigationLogo
 import com.cy.codex.ui.styles.LocalNavigationContentStart
 import com.cy.codex.ui.styles.Navigation
 import com.cy.codex.ui.styles.shellSurfaceTones
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -54,6 +64,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Messages
 import top.yukonga.miuix.kmp.icon.symbol.Settings
@@ -70,10 +81,11 @@ fun MainScreen(
     var sessionDialog by rememberSaveable { mutableStateOf(false) }
     var createProjectOnly by rememberSaveable { mutableStateOf(false) }
     var addingServerForSession by rememberSaveable { mutableStateOf(false) }
+    var showRequests by rememberSaveable { mutableStateOf(false) }
     var addServerRequested by rememberSaveable { mutableStateOf(false) }
     var listVisible by rememberSaveable { mutableStateOf(true) }
     var detailPage by rememberSaveable { mutableStateOf(state.selectedThreadId != null) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val query = rememberTextFieldState()
     val listState = rememberLazyListState()
     var observedThreadId by rememberSaveable { mutableStateOf(state.selectedThreadId) }
     var observedServerId by rememberSaveable { mutableStateOf(state.activeServerId) }
@@ -90,17 +102,26 @@ fun MainScreen(
     val returnToBrowser = {
         if (addingServerForSession) {
             addingServerForSession = false
-            sessionDialog = true
+            sessionDialog = state.servers.isNotEmpty()
         }
         addServerRequested = false
         detailPage = false
         connectionPage = false
         listVisible = true
     }
-    val startSession = {
-        createProjectOnly = false
-        sessionDialog = true
+    val addServerForProject = {
+        sessionDialog = false
+        addingServerForSession = true
+        addServerRequested = true
+        connectionPage = true
+        listVisible = true
     }
+
+    fun openProjectPicker(projectOnly: Boolean) {
+        createProjectOnly = projectOnly
+        if (state.servers.isEmpty()) addServerForProject() else sessionDialog = true
+    }
+    val startSession = { openProjectPicker(projectOnly = false) }
     val conversationActions =
         object : ClientActions by actions {
             override fun newThread() = startSession()
@@ -114,30 +135,38 @@ fun MainScreen(
             modifier = screenModifier,
             addServerRequested = addServerRequested,
             onAddServerHandled = { addServerRequested = false },
+            onAddServerCancelled = { if (addingServerForSession) returnToBrowser() },
             onServerSaved = {
                 if (addingServerForSession) returnToBrowser()
             },
             backdrop = dialogBackdrop,
         )
     }
+    val notices: @Composable () -> Unit = {
+        ClientNotices(state, actions, showReconnect = false)
+        if (state.approvals.isNotEmpty()) {
+            Button(onClick = { showRequests = true }) {
+                Text(stringResource(R.string.approval_pending, state.approvals.size))
+            }
+        }
+    }
+    val listStateHolder = rememberSaveableStateHolder()
     val threadList: @Composable () -> Unit = {
-        ProjectThreadList(
-            state = state,
-            actions = actions,
-            query = query,
-            onQueryChange = { query = it },
-            listState = listState,
-            onNewThread = startSession,
-            onNewProject = {
-                createProjectOnly = true
-                sessionDialog = true
-            },
-            onSelect = { projectId, threadId ->
-                actions.selectProjectThread(projectId, threadId)
-                connectionPage = false
-                detailPage = true
-            },
-        )
+        listStateHolder.SaveableStateProvider("thread-list") {
+            ProjectThreadList(
+                state = state,
+                actions = actions,
+                query = query,
+                listState = listState,
+                onNewThread = startSession,
+                onNewProject = { openProjectPicker(projectOnly = true) },
+                onSelect = { projectId, threadId ->
+                    actions.selectProjectThread(projectId, threadId)
+                    connectionPage = false
+                    detailPage = state.selectedProjectId == projectId && state.selectedThreadId == threadId
+                },
+            )
+        }
     }
     BoxWithConstraints(modifier.fillMaxSize().imePadding()) {
         val compact = maxWidth < 760.dp
@@ -197,7 +226,7 @@ fun MainScreen(
                     listCard = {
                         if (compact) {
                             Column(Modifier.fillMaxSize()) {
-                                ClientNotices(state, actions)
+                                notices()
                                 Box(Modifier.weight(1f)) {
                                     if (connectionPage) {
                                         connectionScreen(Modifier)
@@ -224,7 +253,7 @@ fun MainScreen(
                                                         WindowInsetsSides.Horizontal,
                                                 ),
                                             ).padding(start = LocalNavigationContentStart.current),
-                                    ) { ClientNotices(state, actions) }
+                                    ) { notices() }
                                     connectionScreen(
                                         Modifier
                                             .weight(1f)
@@ -261,7 +290,7 @@ fun MainScreen(
                                                         WindowInsetsSides.Horizontal,
                                                 ),
                                             ).padding(start = LocalNavigationContentStart.current),
-                                    ) { ClientNotices(state, actions) }
+                                    ) { notices() }
                                     Column(
                                         modifier =
                                             Modifier
@@ -277,15 +306,37 @@ fun MainScreen(
                                         verticalArrangement = Arrangement.Center,
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
+                                        val needsServer = state.servers.isEmpty()
+                                        val needsProject = state.projects.isEmpty()
                                         Text(
-                                            stringResource(R.string.thread_select),
-                                            style = MiuixTheme.textStyles.title3,
+                                            stringResource(if (needsProject) R.string.home_first_project else R.string.home_new_chat),
+                                            style = MiuixTheme.textStyles.title2,
                                         )
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(
-                                            stringResource(R.string.thread_empty_description),
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        )
+                                        if (needsProject) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                stringResource(
+                                                    if (needsServer) R.string.home_first_connection else R.string.home_project_directory,
+                                                ),
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(16.dp))
+                                        Button(
+                                            onClick = { openProjectPicker(projectOnly = needsProject && !needsServer) },
+                                            enabled = !state.busy,
+                                            colors = ButtonDefaults.buttonColorsPrimary(),
+                                        ) {
+                                            Text(
+                                                stringResource(
+                                                    when {
+                                                        needsServer -> R.string.server_add
+                                                        needsProject -> R.string.workspace_add
+                                                        else -> R.string.thread_new
+                                                    },
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -295,26 +346,32 @@ fun MainScreen(
             }
         }
     }
-    ProjectSessionDialog(
-        state = state,
-        actions = actions,
-        visible = sessionDialog,
-        createProjectOnly = createProjectOnly,
-        onDismiss = { sessionDialog = false },
-        onCreated = {
-            sessionDialog = false
-            connectionPage = false
-            listVisible = true
-        },
-        onAddServer = {
-            sessionDialog = false
-            addingServerForSession = true
-            addServerRequested = true
-            connectionPage = true
-            listVisible = true
-        },
-        backdrop = dialogBackdrop,
-    )
+    if (sessionDialog || addingServerForSession) {
+        ProjectSessionDialog(
+            state = state,
+            actions = actions,
+            visible = sessionDialog,
+            createProjectOnly = createProjectOnly,
+            onDismiss = { sessionDialog = false },
+            onCreated = {
+                sessionDialog = false
+                connectionPage = false
+                listVisible = true
+            },
+            onAddServer = addServerForProject,
+            backdrop = dialogBackdrop,
+        )
+    }
+    if (showRequests) {
+        val request = state.approvals.firstOrNull()
+        if (request == null) {
+            LaunchedEffect(Unit) { showRequests = false }
+        } else {
+            GlassDialog(show = true, onDismissRequest = { showRequests = false }, backdrop = dialogBackdrop) {
+                ApprovalPanel(state, actions, request)
+            }
+        }
+    }
     state.hostChallenge?.let { HostKeyDialog(it, actions, dialogBackdrop) }
 }
 
@@ -338,17 +395,40 @@ private fun ShellPage(
 internal fun ClientNotices(
     state: ClientState,
     actions: ClientActions,
+    showReconnect: Boolean = true,
 ) {
     if (state.busy || state.connection == ConnectionStatus.CONNECTING) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
     state.error?.let { message -> ErrorBanner(message, actions::dismissError) }
     if (state.requiresLogin && state.connection == ConnectionStatus.CONNECTED) {
-        Text(
-            stringResource(R.string.connection_login_required),
-            Modifier.padding(16.dp),
-            color = MiuixTheme.colorScheme.primary,
-        )
+        val uriHandler = LocalUriHandler.current
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            val login = state.loginChallenge
+            if (login == null) {
+                Text(stringResource(R.string.connection_login_required))
+                Button(onClick = actions::startLogin, enabled = !state.busy) { Text(stringResource(R.string.login_start)) }
+            } else {
+                val clipboard = LocalClipboard.current
+                val scope = rememberCoroutineScope()
+                val codeLabel = stringResource(R.string.login_copy_code)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SelectionContainer(Modifier.weight(1f)) { Text(stringResource(R.string.login_code, login.code)) }
+                    IconAction(ClientGlyph.COPY, codeLabel) {
+                        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(codeLabel, login.code))) }
+                    }
+                }
+                Button(onClick = { uriHandler.openUri(login.url) }) { Text(stringResource(R.string.login_open)) }
+                Button(onClick = actions::cancelLogin, enabled = !state.busy) { Text(stringResource(R.string.login_cancel)) }
+            }
+        }
+    } else if (showReconnect && state.connection == ConnectionStatus.DISCONNECTED && state.selectedThreadId != null) {
+        state.activeServerId?.let { id ->
+            val server = state.servers.find { it.id == id } ?: return@let
+            Button(onClick = { actions.connectServer(id) }, enabled = !state.busy) {
+                Text(stringResource(R.string.home_reconnect, server.name))
+            }
+        }
     }
 }
 
@@ -395,7 +475,9 @@ internal fun statusLabel(status: String): String =
     when (status) {
         "inProgress", "running", "active" -> stringResource(R.string.status_running)
         "completed" -> stringResource(R.string.status_completed)
-        "failed", "error" -> stringResource(R.string.status_failed)
+        "waitingOnApproval" -> stringResource(R.string.status_approval)
+        "waitingOnUserInput" -> stringResource(R.string.status_question)
+        "systemError", "failed", "error" -> stringResource(R.string.status_failed)
         "interrupted" -> stringResource(R.string.status_interrupted)
         "retrying" -> stringResource(R.string.status_retrying)
         "idle", "notLoaded" -> stringResource(R.string.status_idle)

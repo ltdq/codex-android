@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -47,6 +49,7 @@ fun NavigationItem(
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val focused = source.collectIsFocusedAsState()
+    val anchor = LocalNavigationIconAnchor.current
     val colors = MiuixTheme.colorScheme
     // Monet container roles can blend into the rail; use a foreground overlay for selection.
     val background by animateColorAsState(
@@ -99,7 +102,9 @@ fun NavigationItem(
     ) {
         CompositionLocalProvider(LocalContentColor provides foreground) {
             Box(
-                modifier = Modifier.size(layout.iconSize).clearAndSetSemantics {},
+                modifier =
+                    Modifier.size(layout.iconSize).onGloballyPositioned { anchor?.icon = it.boundsInWindow() }.clearAndSetSemantics {
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 val visual = if (selected) selectedContent ?: content else content

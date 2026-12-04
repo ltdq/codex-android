@@ -1,25 +1,29 @@
 package com.cy.codex.state
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import com.cy.codex.CodexApplication
 import com.cy.codex.R
+import com.cy.codex.SessionService
 import com.cy.codex.protocol.ConversationReducer
 import com.cy.codex.protocol.RpcClient
 import com.cy.codex.protocol.RpcEvent
 import com.cy.codex.protocol.array
 import com.cy.codex.protocol.conversationItem
+import com.cy.codex.protocol.display
 import com.cy.codex.protocol.obj
 import com.cy.codex.protocol.optional
 import com.cy.codex.protocol.string
+import com.cy.codex.protocol.threadStatus
 import com.cy.codex.protocol.threadSummary
 import com.cy.codex.remote.HostKeyRequired
 import com.cy.codex.remote.SshCredentials
 import com.cy.codex.remote.SshProfile
 import com.cy.codex.remote.SshTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,16 +39,16 @@ import kotlinx.serialization.json.put
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
-class CodexViewModel(
-    application: Application,
-) : AndroidViewModel(application),
-    ClientActions {
+class CodexSession(
+    private val application: CodexApplication,
+) : ClientActions {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = ConnectionStore(application)
     private val mutableState = MutableStateFlow(store.initialState())
     val state = mutableState.asStateFlow()
     private var rpc: RpcClient? = null
     private var connectionJob: Job? = null
-    private var operationJob: Job? = null
+    private val operationScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private var reconnectJob: Job? = null
     private var credentials: SshCredentials? = null
     private var generation = 0
@@ -55,10 +59,9 @@ class CodexViewModel(
     private val requests = mutableMapOf<String, RpcEvent.ServerRequest>()
     private var hydratingThread: String? = null
     private val deferredNotifications = ArrayList<Pair<String, JsonObject>>()
-    private val unknownNotifications = ArrayDeque<Pair<String, String>>()
     private val closedTurns = mutableSetOf<String>()
 
-    private fun message(id: Int) = getApplication<Application>().getString(id)
+    private fun message(id: Int) = application.getString(id)
 
     private sealed interface ProjectAction {
         data object Browse : ProjectAction
@@ -84,7 +87,7 @@ class CodexViewModel(
             privateKey?.fill(0)
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             mutableState.update { it.copy(busy = true, error = null) }
             try {
                 saveServerProfile(id, name, profile, password, privateKey, passphrase)
@@ -232,21 +235,36 @@ class CodexViewModel(
         activate(project, ProjectAction.Resume(threadId))
     }
 
+    override fun connectServer(id: String) {
+        val state = state.value
+        val server = state.servers.find { it.id == id } ?: return
+        val project = state.projects.find { it.id == state.selectedProjectId && it.serverId == id }
+        val action = if (state.activeServerId == id) state.selectedThreadId?.let(ProjectAction::Resume) else null
+        activateServer(server, project, action ?: ProjectAction.Browse)
+    }
+
     private fun activate(
         project: ProjectWorkspace,
         action: ProjectAction,
     ) {
-        if (state.value.busy) return
         val server = state.value.servers.find { it.id == project.serverId } ?: return
+        activateServer(server, project, action)
+    }
+
+    private fun activateServer(
+        server: RemoteServer,
+        project: ProjectWorkspace?,
+        action: ProjectAction,
+    ) {
+        if (state.value.busy) return
         if (state.value.activeServerId == server.id && state.value.connection == ConnectionStatus.CONNECTED) {
-            if (state.value.selectedProjectId != project.id) clearConversation()
-            mutableState.update { it.copy(selectedProjectId = project.id, cwd = project.cwd) }
+            if (state.value.selectedProjectId != project?.id) clearConversation()
+            mutableState.update { it.copy(selectedProjectId = project?.id, cwd = project?.cwd.orEmpty()) }
+            store.saveCatalog(state.value)
             operation { runProjectAction(it, action) }
             return
         }
         disconnect()
-        credentials?.privateKey?.fill(0)
-        credentials = null
         clearConversation()
         cursor = null
         mutableState.update {
@@ -256,9 +274,9 @@ class CodexViewModel(
                 threads = it.threads,
                 serverSaveRevision = it.serverSaveRevision,
                 activeServerId = server.id,
-                selectedProjectId = project.id,
+                selectedProjectId = project?.id,
                 profile = server.profile,
-                cwd = project.cwd,
+                cwd = project?.cwd.orEmpty(),
             )
         }
         pendingAction = action
@@ -271,9 +289,17 @@ class CodexViewModel(
         action: ProjectAction,
     ) {
         when (action) {
-            ProjectAction.Browse -> listThreads(client, false)
-            ProjectAction.CreateThread -> if (!state.value.requiresLogin) startThread(client)
-            is ProjectAction.Resume -> resume(client, action.threadId)
+            ProjectAction.Browse -> {
+                listThreads(client, false)
+            }
+
+            ProjectAction.CreateThread -> {
+                if (state.value.requiresLogin) pendingAction = action else startThread(client)
+            }
+
+            is ProjectAction.Resume -> {
+                resume(client, action.threadId)
+            }
         }
     }
 
@@ -309,7 +335,7 @@ class CodexViewModel(
             privateKey?.fill(0)
             return
         }
-        viewModelScope.launch {
+        scope.launch {
             mutableState.update { it.copy(busy = true, error = null) }
             try {
                 require(cwd.isBlank() || cwd.startsWith('/')) { message(R.string.client_absolute_cwd) }
@@ -348,12 +374,23 @@ class CodexViewModel(
     private fun openConnection() {
         val epoch = ++generation
         connectionJob =
-            viewModelScope.launch {
+            scope.launch {
                 mutableState.update {
-                    it.copy(connection = ConnectionStatus.CONNECTING, busy = true, hostChallenge = null, approvals = emptyList())
+                    it
+                        .copy(
+                            connection = ConnectionStatus.CONNECTING,
+                            busy = true,
+                            hostChallenge = null,
+                            loginChallenge = null,
+                            approvals = emptyList(),
+                        )
                 }
                 requests.clear()
                 try {
+                    if (retryCount == 0) {
+                        SessionService.start(application)
+                        application.localNetworkPermission.beforeFirstConnection()
+                    }
                     val serverId = requireNotNull(state.value.activeServerId)
                     if (credentials == null) {
                         credentials =
@@ -367,17 +404,17 @@ class CodexViewModel(
                         connection.close()
                         return@launch
                     }
-                    val client = RpcClient(connection, viewModelScope)
+                    val client = RpcClient(connection, scope)
                     rpc = client
-                    viewModelScope.launch {
+                    scope.launch {
                         try {
                             client.events.collect { event -> if (generation == epoch) processEvent(event, client) }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
                             if (generation == epoch) {
-                                mutableState.update { it.copy(error = error.message) }
                                 client.close()
+                                processEvent(RpcEvent.Disconnected(error), client)
                             }
                         }
                     }
@@ -409,50 +446,26 @@ class CodexViewModel(
                         )
                     }
                     store.saveCatalog(state.value)
-                    val account = client.request("account/read", buildJsonObject { put("refreshToken", false) }) as JsonObject
-                    val requiresLogin =
-                        account["requiresOpenaiAuth"] == JsonPrimitive(true) &&
-                            (account["account"] == null || account["account"] == JsonNull)
-                    mutableState.update {
-                        it
-                            .copy(
-                                account = account.obj("account").optional("email") ?: account.obj("account").string("type"),
-                                requiresLogin = requiresLogin,
-                            )
+                    try {
+                        readAccount(client)
+                        loadModels(client)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        mutableState.update { it.copy(error = error.message) }
                     }
-                    val modelList = mutableListOf<ModelOption>()
-                    var modelCursor: String? = null
-                    do {
-                        val models =
-                            client
-                                .request(
-                                    "model/list",
-                                    buildJsonObject {
-                                        put("limit", 100)
-                                        modelCursor?.let { put("cursor", it) }
-                                    },
-                                ) as JsonObject
-                        modelList +=
-                            models.array("data").mapNotNull { value ->
-                                (value as? JsonObject)?.let {
-                                    ModelOption(
-                                        it.optional("model") ?: it.string("id"),
-                                        it.string("displayName"),
-                                        it.array("supportedReasoningEfforts").mapNotNull { effort ->
-                                            (effort as? JsonObject)?.optional("reasoningEffort")
-                                        },
-                                    )
-                                }
-                            }
-                        modelCursor = models.optional("nextCursor")
-                    } while (modelCursor != null)
-                    mutableState.update { it.copy(models = modelList) }
-                    listThreads(client, false)
-                    val action = pendingAction
-                    pendingAction = null
-                    when {
-                        action != null && action != ProjectAction.Browse -> runProjectAction(client, action)
-                        action == null -> state.value.selectedThreadId?.let { resume(client, it) }
+                    try {
+                        listThreads(client, false)
+                        val action = pendingAction
+                        pendingAction = null
+                        when {
+                            action != null && action != ProjectAction.Browse -> runProjectAction(client, action)
+                            action == null -> state.value.selectedThreadId?.let { resume(client, it) }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        mutableState.update { it.copy(error = error.message) }
                     }
                     retryCount = 0
                     mutableState.update { it.copy(busy = false) }
@@ -474,22 +487,88 @@ class CodexViewModel(
                         generation++
                         rpc?.close()
                         rpc = null
+                        val status = if (retryCount > 0) scheduleReconnect() else ConnectionStatus.DISCONNECTED
                         mutableState.update {
                             it
                                 .copy(
-                                    connection = ConnectionStatus.DISCONNECTED,
+                                    connection = status,
+                                    loginChallenge = null,
+                                    activeTurnId = null,
+                                    executionStatus = "",
+                                    approvals = emptyList(),
                                     busy = false,
                                     error = error.message ?: error.javaClass.simpleName,
                                 )
                         }
-                        if (retryCount > 0) scheduleReconnect()
                     }
                 }
             }
     }
 
+    private suspend fun readAccount(client: RpcClient) {
+        val account = client.request("account/read", buildJsonObject { put("refreshToken", false) }) as JsonObject
+        val requiresLogin =
+            account["requiresOpenaiAuth"] == JsonPrimitive(true) &&
+                (account["account"] == null || account["account"] == JsonNull)
+        mutableState.update {
+            it
+                .copy(
+                    account = account.obj("account").optional("email") ?: account.obj("account").string("type"),
+                    requiresLogin = requiresLogin,
+                )
+        }
+    }
+
+    private suspend fun loadModels(client: RpcClient) {
+        val modelList = mutableListOf<ModelOption>()
+        var modelCursor: String? = null
+        do {
+            val models =
+                client
+                    .request(
+                        "model/list",
+                        buildJsonObject {
+                            put("limit", 100)
+                            modelCursor?.let { put("cursor", it) }
+                        },
+                    ) as JsonObject
+            modelList +=
+                models.array("data").mapNotNull { value ->
+                    (value as? JsonObject)?.let {
+                        ModelOption(
+                            it.optional("model") ?: it.string("id"),
+                            it.optional("displayName") ?: it.optional("model") ?: it.string("id"),
+                            it.array("supportedReasoningEfforts").mapNotNull { effort ->
+                                (effort as? JsonObject)?.optional("reasoningEffort")
+                            },
+                            defaultEffort = it.optional("defaultReasoningEffort"),
+                            isDefault = it["isDefault"] == JsonPrimitive(true),
+                        )
+                    }
+                }
+            modelCursor = models.optional("nextCursor")
+        } while (modelCursor != null)
+        mutableState.update { it.copy(models = modelList) }
+    }
+
+    override fun startLogin() =
+        operation { client ->
+            val response = client.request("account/login/start", buildJsonObject { put("type", "chatgptDeviceCode") }) as JsonObject
+            val url = response.string("verificationUrl")
+            require(java.net.URI(url).scheme == "https") { message(R.string.login_invalid_url) }
+            mutableState.update { it.copy(loginChallenge = DeviceLogin(response.string("loginId"), url, response.string("userCode"))) }
+        }
+
+    override fun cancelLogin() =
+        operation { client ->
+            val id = state.value.loginChallenge?.id ?: return@operation
+            client.request("account/login/cancel", buildJsonObject { put("loginId", id) })
+            mutableState.update { it.copy(loginChallenge = null) }
+        }
+
     override fun trustHost() {
         val challenge = state.value.hostChallenge ?: return
+        retryCount = 0
         mutableState.update { it.copy(profile = it.profile.copy(fingerprint = challenge.fingerprint), hostChallenge = null) }
         openConnection()
     }
@@ -503,12 +582,22 @@ class CodexViewModel(
         generation++
         connectionJob?.cancel()
         reconnectJob?.cancel()
-        operationJob?.cancel()
+        operationScope.coroutineContext.cancelChildren()
         rpc?.close()
         rpc = null
         requests.clear()
+        credentials?.privateKey?.fill(0)
+        credentials = null
         mutableState.update {
-            it.copy(connection = ConnectionStatus.DISCONNECTED, hostChallenge = null, busy = false, approvals = emptyList())
+            it.copy(
+                connection = ConnectionStatus.DISCONNECTED,
+                hostChallenge = null,
+                loginChallenge = null,
+                busy = false,
+                approvals = emptyList(),
+                activeTurnId = null,
+                executionStatus = "",
+            )
         }
     }
 
@@ -516,15 +605,17 @@ class CodexViewModel(
         state.value.activeServerId?.let(::removeServer)
     }
 
-    private fun scheduleReconnect() {
-        if (retryCount >= 5 || state.value.activeServerId == null) return
+    private fun scheduleReconnect(): ConnectionStatus {
+        if (retryCount >= 5 || state.value.activeServerId == null) return ConnectionStatus.DISCONNECTED
         val delayMs = (1000L shl retryCount++).coerceAtMost(20_000)
         reconnectJob?.cancel()
         reconnectJob =
-            viewModelScope.launch {
+            scope.launch {
                 delay(delayMs.milliseconds)
+                application.awaitNetwork()
                 openConnection()
             }
+        return ConnectionStatus.CONNECTING
     }
 
     private fun operation(
@@ -534,21 +625,20 @@ class CodexViewModel(
         val client = rpc ?: return
         if ((!independent && state.value.busy) || state.value.connection != ConnectionStatus.CONNECTED) return
         val epoch = generation
-        operationJob =
-            viewModelScope.launch {
-                if (!independent) mutableState.update { it.copy(busy = true, error = null) }
-                try {
-                    block(client)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (
-                    error: Exception,
-                ) {
-                    if (epoch == generation) mutableState.update { it.copy(error = error.message ?: error.javaClass.simpleName) }
-                } finally {
-                    if (!independent && epoch == generation) mutableState.update { it.copy(busy = false) }
-                }
+        operationScope.launch {
+            if (!independent) mutableState.update { it.copy(busy = true, error = null) }
+            try {
+                block(client)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (
+                error: Exception,
+            ) {
+                if (epoch == generation) mutableState.update { it.copy(error = error.message ?: error.javaClass.simpleName) }
+            } finally {
+                if (!independent && epoch == generation) mutableState.update { it.copy(busy = false) }
             }
+        }
     }
 
     override fun refresh() = operation { listThreads(it, false) }
@@ -622,22 +712,6 @@ class CodexViewModel(
         id: String,
     ) {
         val epoch = generation
-        publishJob?.cancel()
-        reducer.clear()
-        closedTurns.clear()
-        historyCursor = null
-        mutableState.update {
-            it.copy(
-                selectedThreadId = id,
-                items = emptyList(),
-                activeTurnId = null,
-                executionStatus = "",
-                hasOlder = false,
-                draft = if (it.selectedThreadId == id) it.draft else "",
-                selectedModel = null,
-                selectedEffort = null,
-            )
-        }
         hydratingThread = id
         deferredNotifications.clear()
         try {
@@ -657,6 +731,22 @@ class CodexViewModel(
                         )
                     },
                 ) as JsonObject
+            publishJob?.cancel()
+            reducer.clear()
+            closedTurns.clear()
+            historyCursor = null
+            mutableState.update {
+                it.copy(
+                    selectedThreadId = id,
+                    items = emptyList(),
+                    activeTurnId = null,
+                    executionStatus = "",
+                    hasOlder = false,
+                    draft = store.draft(it.activeServerId, id),
+                    selectedModel = null,
+                    selectedEffort = null,
+                )
+            }
             val thread = response.obj("thread")
             mutableState.update {
                 it
@@ -669,7 +759,23 @@ class CodexViewModel(
             saveThreads()
             selectThreadProject(scopedSummary(thread))
             val page = response["initialTurnsPage"] as? JsonObject
-            if (page != null) applyHistory(page) else loadHistory(client, id, false)
+            when {
+                page != null -> {
+                    applyHistory(page)
+                }
+
+                thread.array("turns").isNotEmpty() -> {
+                    applyHistory(
+                        buildJsonObject {
+                            put("data", JsonArray(thread.array("turns").reversed()))
+                        },
+                    )
+                }
+
+                else -> {
+                    loadHistory(client, id, false)
+                }
+            }
         } finally {
             if (epoch == generation) {
                 hydratingThread = null
@@ -728,6 +834,35 @@ class CodexViewModel(
     override fun loadOlder() =
         operation { client -> state.value.selectedThreadId?.let { if (historyCursor != null) loadHistory(client, it, true) } }
 
+    override fun renameThread(name: String) {
+        val id = state.value.selectedThreadId ?: return
+        val title = name.trim().takeIf { it.isNotEmpty() } ?: return
+        operation { client ->
+            client.request(
+                "thread/name/set",
+                buildJsonObject {
+                    put("threadId", id)
+                    put("name", title)
+                },
+            )
+            notification(
+                "thread/name/updated",
+                buildJsonObject {
+                    put("threadId", id)
+                    put("threadName", title)
+                },
+            )
+        }
+    }
+
+    override fun archiveThread() {
+        val id = state.value.selectedThreadId ?: return
+        operation { client ->
+            client.request("thread/archive", buildJsonObject { put("threadId", id) })
+            notification("thread/archived", buildJsonObject { put("threadId", id) })
+        }
+    }
+
     override fun newThread() = operation { startThread(it) }
 
     private suspend fun startThread(client: RpcClient) {
@@ -769,10 +904,14 @@ class CodexViewModel(
                 it.serverId == thread.serverId && it.cwd == thread.cwd
             }
         mutableState.update { it.copy(selectedProjectId = project.id, cwd = project.cwd) }
+        store.saveCatalog(state.value)
     }
 
     override fun selectModel(id: String) {
-        mutableState.update { it.copy(selectedModel = id, selectedEffort = null) }
+        mutableState.update { state ->
+            val model = state.models.firstOrNull { it.id == id }
+            state.copy(selectedModel = id, selectedEffort = model?.defaultEffort)
+        }
     }
 
     override fun selectEffort(effort: String) {
@@ -780,7 +919,31 @@ class CodexViewModel(
     }
 
     override fun updateDraft(text: String) {
-        mutableState.update { it.copy(draft = text) }
+        val current = state.value
+        val server = current.activeServerId ?: return
+        val thread = current.selectedThreadId ?: return
+        updateDraft(server, thread, text)
+    }
+
+    override fun updateDraft(
+        serverId: String,
+        threadId: String,
+        text: String,
+    ) {
+        val current = state.value
+        if (current.activeServerId == serverId && current.selectedThreadId == threadId) {
+            if (current.draft == text) return
+            mutableState.update { it.copy(draft = text) }
+        }
+        store.saveDraft(serverId, threadId, text)
+    }
+
+    override fun sendDraft(
+        serverId: String,
+        threadId: String,
+    ) {
+        val current = state.value
+        if (current.activeServerId == serverId && current.selectedThreadId == threadId) send(current.draft)
     }
 
     override fun send(text: String) {
@@ -812,10 +975,10 @@ class CodexViewModel(
             if (state.value.selectedThreadId ==
                 id
             ) {
+                if (state.value.draft == text) updateDraft("")
                 mutableState.update {
                     it
                         .copy(
-                            draft = if (it.draft == text) "" else it.draft,
                             activeTurnId = turn.string("id").takeUnless { turnId -> turnId in closedTurns },
                             executionStatus = if (turn.string("id") in closedTurns) it.executionStatus else turn.string("status"),
                         )
@@ -848,19 +1011,24 @@ class CodexViewModel(
     ) {
         when (event) {
             is RpcEvent.Disconnected -> {
-                pendingAction = null
+                generation++
+                connectionJob?.cancel()
+                operationScope.coroutineContext.cancelChildren()
                 rpc = null
                 requests.clear()
+                val status = scheduleReconnect()
                 mutableState.update {
                     it
                         .copy(
-                            connection = ConnectionStatus.DISCONNECTED,
+                            connection = status,
+                            loginChallenge = null,
+                            activeTurnId = null,
+                            executionStatus = "",
                             busy = false,
                             approvals = emptyList(),
                             error = event.cause.message ?: message(R.string.client_disconnected),
                         )
                 }
-                scheduleReconnect()
             }
 
             is RpcEvent.ServerRequest -> {
@@ -868,7 +1036,23 @@ class CodexViewModel(
             }
 
             is RpcEvent.Notification -> {
-                notification(event.method, event.params)
+                if (event.method == "account/login/completed" || event.method == "account/updated") {
+                    if (event.method == "account/login/completed") {
+                        mutableState.update { it.copy(loginChallenge = null, error = event.params.optional("error") ?: it.error) }
+                    }
+                    operation(independent = true) {
+                        readAccount(it)
+                        if (!state.value.requiresLogin) {
+                            loadModels(it)
+                            if (pendingAction == ProjectAction.CreateThread) {
+                                pendingAction = null
+                                startThread(it)
+                            }
+                        }
+                    }
+                } else {
+                    notification(event.method, event.params)
+                }
             }
         }
     }
@@ -923,16 +1107,12 @@ class CodexViewModel(
             mutableState.update {
                 it.copy(threads = it.threads.filterNot { thread -> thread.serverId == state.value.activeServerId && thread.id == threadId })
             }
-            if (state.value.selectedThreadId == threadId) {
-                reducer.clear()
-                mutableState.update { it.copy(selectedThreadId = null, items = emptyList(), activeTurnId = null, executionStatus = "") }
-            }
+            if (state.value.selectedThreadId == threadId) clearConversation()
+            state.value.activeServerId?.let { store.saveDraft(it, threadId, "") }
             saveThreads()
             return
         }
-        if (method ==
-            "thread/status/changed"
-        ) {
+        if (method == "thread/status/changed") {
             mutableState.update {
                 it
                     .copy(
@@ -941,7 +1121,7 @@ class CodexViewModel(
                                 if (thread.serverId == state.value.activeServerId &&
                                     thread.id == threadId
                                 ) {
-                                    thread.copy(status = params.obj("status").string("type"))
+                                    thread.copy(status = threadStatus(params.obj("status")))
                                 } else {
                                     thread
                                 }
@@ -949,8 +1129,15 @@ class CodexViewModel(
                     )
             }
         }
+        if (method == "turn/completed") {
+            val turn = params.obj("turn").string("id")
+            val resolved = requests.filterValues { it.params.string("threadId") == threadId && it.params.string("turnId") == turn }.keys
+            if (resolved.isNotEmpty()) {
+                requests.keys.removeAll(resolved)
+                mutableState.update { it.copy(approvals = it.approvals.filterNot { approval -> approval.id in resolved }) }
+            }
+        }
         if (threadId != state.value.selectedThreadId) {
-            retainUnknown(method, params)
             return
         }
         val turnId = params.string("turnId")
@@ -974,14 +1161,6 @@ class CodexViewModel(
                             },
                         items = reducer.snapshot(),
                         error = turn.obj("error").optional("message") ?: it.error,
-                        approvals =
-                            if (finished) {
-                                it.approvals.filterNot { approval ->
-                                    requests[approval.id]?.params?.string("turnId") == id
-                                }
-                            } else {
-                                it.approvals
-                            },
                     )
                 }
             }
@@ -1015,6 +1194,7 @@ class CodexViewModel(
             "item/agentMessage/delta",
             "item/plan/delta",
             "item/reasoning/summaryTextDelta",
+            "item/reasoning/textDelta",
             "item/commandExecution/outputDelta",
             "item/fileChange/outputDelta",
             -> {
@@ -1054,19 +1234,7 @@ class CodexViewModel(
                     }
                 }
             }
-
-            else -> {
-                retainUnknown(method, params)
-            }
         }
-    }
-
-    private fun retainUnknown(
-        method: String,
-        params: JsonObject,
-    ) {
-        unknownNotifications.addLast(method to params.toString().take(8192))
-        while (unknownNotifications.size > 32) unknownNotifications.removeFirst()
     }
 
     private var publishJob: Job? = null
@@ -1074,7 +1242,7 @@ class CodexViewModel(
     private fun publishItems() {
         if (publishJob?.isActive == true) return
         publishJob =
-            viewModelScope.launch {
+            scope.launch {
                 delay(32.milliseconds)
                 mutableState.update { it.copy(items = reducer.snapshot()) }
             }
@@ -1090,6 +1258,8 @@ class CodexViewModel(
                 "item/fileChange/requestApproval",
                 "item/permissions/requestApproval",
                 "item/tool/requestUserInput",
+                "applyPatchApproval",
+                "execCommandApproval",
             )
         if (request.method == "currentTime/read") {
             client.respond(request.id, buildJsonObject { put("currentTimeAt", System.currentTimeMillis() / 1000) })
@@ -1110,34 +1280,72 @@ class CodexViewModel(
                         it.string("id"),
                         it.string("header"),
                         it.string("question"),
-                        it.array("options").mapNotNull { option -> (option as? JsonObject)?.string("label") },
+                        it.array("options").mapNotNull { option ->
+                            (option as? JsonObject)?.let { value -> InputOption(value.string("label"), value.string("description")) }
+                        },
                         it["isSecret"] == JsonPrimitive(true),
+                        it["isOther"] == JsonPrimitive(true),
                     )
                 }
             }
         val approval =
             PendingApproval(
                 key,
-                params.string("threadId"),
+                params.optional("threadId") ?: params.string("conversationId"),
                 request.method,
-                params.optional("command") ?: params.optional("reason") ?: request.method,
-                params.toString(),
+                listOfNotNull(
+                    params.optional("reason"),
+                    params.optional("cwd")?.let { application.getString(R.string.approval_directory, it) },
+                    params.optional("grantRoot")?.let { application.getString(R.string.approval_grant_root, it) },
+                    params
+                        .obj("fileChanges")
+                        .keys
+                        .takeIf { it.isNotEmpty() }
+                        ?.joinToString("\n"),
+                    params.obj("networkApprovalContext").optional("host"),
+                    (params["permissions"] ?: params["additionalPermissions"])?.takeUnless { it == JsonNull }?.let {
+                        application.getString(R.string.approval_permissions, it.display())
+                    },
+                ).joinToString("\n"),
+                if (questions.isEmpty()) params.toString() else "",
                 questions,
-                if (request.method == "item/tool/requestUserInput") {
-                    emptyList()
-                } else {
+                when {
+                    request.method == "item/tool/requestUserInput" -> emptyList()
+                    request.method == "item/permissions/requestApproval" -> listOf("accept", "decline")
+                    params["availableDecisions"] is JsonArray -> params.array("availableDecisions").map { it.display() }
+                    else -> listOf("accept", "acceptForSession", "decline", "cancel")
+                },
+                command = params["command"]?.takeUnless { it == JsonNull }?.display(),
+                itemId = params.optional("itemId"),
+                turnId = params.optional("turnId"),
+                decisionLabels =
                     params
                         .array("availableDecisions")
-                        .mapNotNull { (it as? JsonPrimitive)?.content }
-                        .filter { it in setOf("accept", "decline", "cancel") }
-                        .let { offered ->
-                            if (params["availableDecisions"] is JsonArray) {
-                                (offered + "decline" + "cancel").distinct()
-                            } else {
-                                listOf("accept", "decline", "cancel")
-                            }
-                        }
-                },
+                        .filterIsInstance<JsonObject>()
+                        .mapNotNull { decision ->
+                            val prefix = decision.obj("acceptWithExecpolicyAmendment").array("execpolicy_amendment")
+                            val network = decision.obj("applyNetworkPolicyAmendment").obj("network_policy_amendment")
+                            val label =
+                                when {
+                                    prefix.isNotEmpty() -> {
+                                        application
+                                            .getString(R.string.approval_allow_commands, prefix.joinToString(" ") { it.display() })
+                                    }
+
+                                    network.string("action") == "allow" -> {
+                                        application.getString(R.string.approval_allow_host, network.string("host"))
+                                    }
+
+                                    network.string("action") == "deny" -> {
+                                        application.getString(R.string.approval_deny_host, network.string("host"))
+                                    }
+
+                                    else -> {
+                                        return@mapNotNull null
+                                    }
+                                }
+                            decision.display() to label
+                        }.toMap(),
             )
         mutableState.update { it.copy(approvals = it.approvals.filterNot { pending -> pending.id == key } + approval) }
     }
@@ -1146,7 +1354,7 @@ class CodexViewModel(
         id: String,
         decision: String,
     ) {
-        if (decision !in setOf("accept", "decline", "cancel")) return
+        if (state.value.approvals.none { it.id == id && decision in it.decisions }) return
         val request = requests[id] ?: return
         operation(independent = true) { client ->
             val result =
@@ -1165,7 +1373,23 @@ class CodexViewModel(
                         put("scope", "turn")
                     }
                 } else {
-                    buildJsonObject { put("decision", decision) }
+                    val wireDecision =
+                        when (request.method) {
+                            "execCommandApproval", "applyPatchApproval" -> {
+                                when (decision) {
+                                    "accept" -> JsonPrimitive("approved")
+                                    "acceptForSession" -> JsonPrimitive("approved_for_session")
+                                    "decline" -> buildJsonObject { put("denied", buildJsonObject { put("rejection", "Declined by user") }) }
+                                    else -> JsonPrimitive("abort")
+                                }
+                            }
+
+                            else -> {
+                                request.params.array("availableDecisions").firstOrNull { it.display() == decision }
+                                    ?: JsonPrimitive(decision)
+                            }
+                        }
+                    buildJsonObject { put("decision", wireDecision) }
                 }
             client.respond(request.id, result)
             requests.remove(id)
@@ -1195,10 +1419,5 @@ class CodexViewModel(
             requests.remove(id)
             mutableState.update { it.copy(approvals = it.approvals.filterNot { item -> item.id == id }) }
         }
-    }
-
-    override fun onCleared() {
-        rpc?.close()
-        credentials?.privateKey?.fill(0)
     }
 }

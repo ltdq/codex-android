@@ -33,7 +33,6 @@ import java.util.Locale
 internal object MarkdownParser {
     private const val CACHE_CHARACTERS = 500_000
     private const val CACHE_ENTRIES = 48
-    private const val MAX_RICH_CHARACTERS = 500_000
     private val cache = LinkedHashMap<String, MarkdownDocument>(16, 0.75f, true)
     private var cachedCharacters = 0
     private val parser =
@@ -43,25 +42,19 @@ internal object MarkdownParser {
             .maxInlineNesting(32)
             .extensions(
                 listOf(
-                    TablesExtension.builder().maxCells(4_096).build(),
+                    TablesExtension.builder().maxCells(32_768).build(),
                     StrikethroughExtension.create(),
                 ),
             ).build()
 
-    fun cached(source: String): MarkdownDocument? = synchronized(cache) { cache[source] }
-
     fun parse(source: String): MarkdownDocument {
-        cached(source)?.let { return it }
+        if (source.length <= CACHE_CHARACTERS) synchronized(cache) { cache[source]?.let { return it } }
         val result =
-            if (source.length > MAX_RICH_CHARACTERS) {
-                literalDocument(source)
-            } else {
-                try {
-                    MarkdownDocument(blocks(parser.parse(source)))
-                } catch (_: IllegalArgumentException) {
-                    // The table extension rejects pathological cell counts; retain all source text.
-                    literalDocument(source)
-                }
+            try {
+                paginateMarkdown(blocks(parser.parse(source)))
+            } catch (_: IllegalArgumentException) {
+                // The CommonMark table extension can reject excessive synthetic cells.
+                plainTextDocument(source).copy(literalFallback = true)
             }
         if (source.length <= CACHE_CHARACTERS) {
             synchronized(cache) {
@@ -78,14 +71,6 @@ internal object MarkdownParser {
         }
         return result
     }
-
-    private fun literalDocument(source: String) =
-        MarkdownDocument(
-            source.chunked(16_384).map {
-                MarkdownBlock.Paragraph(listOf(MarkdownRun(it, code = true)))
-            },
-            literalFallback = true,
-        )
 
     private fun blocks(parent: Node): List<MarkdownBlock> =
         parent
@@ -185,8 +170,10 @@ internal object MarkdownParser {
                             .children()
                             .filterIsInstance<TableCell>()
                             .map { cell ->
+                                val content = runs(cell)
                                 MarkdownCell(
-                                    runs = runs(cell),
+                                    pages = runPages(content).toList(),
+                                    textLength = content.sumOf { it.text.length },
                                     alignment =
                                         when (cell.alignment) {
                                             TableCell.Alignment.CENTER -> CellAlignment.CENTER

@@ -23,6 +23,8 @@ internal fun JsonElement.display(): String =
         else -> toString()
     }
 
+internal fun threadStatus(status: JsonObject): String = status.array("activeFlags").firstOrNull()?.display() ?: status.string("type")
+
 internal fun threadSummary(thread: JsonObject): ThreadSummary =
     ThreadSummary(
         id = thread.string("id"),
@@ -34,7 +36,7 @@ internal fun threadSummary(thread: JsonObject): ThreadSummary =
                 .orEmpty(),
         preview = thread.string("preview"),
         cwd = thread.string("cwd"),
-        status = thread.obj("status").string("type"),
+        status = threadStatus(thread.obj("status")),
     )
 
 internal fun conversationItem(
@@ -56,7 +58,7 @@ internal fun conversationItem(
             }
 
             "reasoning" -> {
-                item.array("summary").joinToString("\n") { it.display() }
+                (item.array("summary").ifEmpty { item.array("content") }).joinToString("\n") { it.display() }
             }
 
             "commandExecution" -> {
@@ -97,13 +99,20 @@ internal fun conversationItem(
             "agentMessage", "userMessage", "reasoning", "plan", "fileChange" -> ""
             else -> item.toString()
         }
-    return ConversationItem(item.string("id"), turnId, kind, text, details, item.string("status"))
+    val filePaths =
+        item.array("changes").flatMap { value ->
+            val change = value as? JsonObject ?: return@flatMap emptyList()
+            listOfNotNull(change.optional("path"), change.obj("kind").optional("move_path"))
+        }
+    return ConversationItem(item.string("id"), turnId, kind, text, details, item.string("status"), filePaths)
 }
 
 /** Canonical completion replaces streamed text; replayed start events cannot erase it. */
 internal class ConversationReducer {
     private val items = LinkedHashMap<String, ConversationItem>()
     private val completed = HashSet<String>()
+    private val textDeltas = mutableMapOf<String, StringBuilder>()
+    private val outputDeltas = mutableMapOf<String, StringBuilder>()
 
     private fun key(
         turn: String,
@@ -113,9 +122,15 @@ internal class ConversationReducer {
     fun clear() {
         items.clear()
         completed.clear()
+        textDeltas.clear()
+        outputDeltas.clear()
     }
 
-    fun snapshot(): List<ConversationItem> = items.values.toList()
+    fun snapshot(): List<ConversationItem> {
+        textDeltas.forEach { (key, text) -> items[key] = items.getValue(key).copy(text = text.toString()) }
+        outputDeltas.forEach { (key, text) -> items[key] = items.getValue(key).copy(details = text.toString()) }
+        return items.values.toList()
+    }
 
     /**
      * Prepends chronological history. A snapshot replaces partial live text, while a completed
@@ -126,11 +141,14 @@ internal class ConversationReducer {
         history: List<ConversationItem>,
         completedTurnIds: Set<String> = emptySet(),
     ) {
+        snapshot()
         val live = items.toMap()
         items.clear()
         history.forEach { snapshot ->
             val itemKey = key(snapshot.turnId, snapshot.id)
             items[itemKey] = if (itemKey in completed) live[itemKey] ?: snapshot else snapshot
+            textDeltas.remove(itemKey)
+            outputDeltas.remove(itemKey)
             if (snapshot.turnId in completedTurnIds) completed.add(itemKey)
         }
         live.forEach { [itemKey, value] ->
@@ -146,7 +164,11 @@ internal class ConversationReducer {
         val mapped = conversationItem(value, turnId)
         val key = key(turnId, mapped.id)
         if (final || key !in items) items[key] = mapped
-        if (final) completed.add(key)
+        if (final) {
+            completed.add(key)
+            textDeltas.remove(key)
+            outputDeltas.remove(key)
+        }
     }
 
     fun put(value: ConversationItem) {
@@ -162,13 +184,13 @@ internal class ConversationReducer {
     ) {
         val key = key(turnId, itemId)
         if (key in completed) return
-        val current = items[key] ?: ConversationItem(itemId, turnId, kind, "")
-        // Bound each live tool transcript, keeping the useful tail of noisy command output.
-        items[key] =
+        val current = items.getOrPut(key) { ConversationItem(itemId, turnId, kind, "") }
+        val buffer =
             if (details) {
-                current.copy(details = (current.details + delta).takeLast(1_000_000))
+                outputDeltas.getOrPut(key) { StringBuilder(current.details) }
             } else {
-                current.copy(text = (current.text + delta).takeLast(2_000_000))
+                textDeltas.getOrPut(key) { StringBuilder(current.text) }
             }
+        buffer.append(delta)
     }
 }
