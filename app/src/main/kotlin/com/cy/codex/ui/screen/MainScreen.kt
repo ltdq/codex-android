@@ -68,6 +68,7 @@ import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Messages
 import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -77,6 +78,7 @@ fun MainScreen(
     actions: ClientActions,
     modifier: Modifier = Modifier,
 ) {
+    var connectionDetail by rememberSaveable { mutableStateOf(false) }
     var connectionPage by rememberSaveable { mutableStateOf(false) }
     var sessionDialog by rememberSaveable { mutableStateOf(false) }
     var createProjectOnly by rememberSaveable { mutableStateOf(false) }
@@ -92,7 +94,10 @@ fun MainScreen(
     LaunchedEffect(state.activeServerId, state.selectedThreadId) {
         if (state.selectedThreadId != observedThreadId || state.activeServerId != observedServerId) {
             detailPage = state.selectedThreadId != null
-            if (detailPage) connectionPage = false
+            if (detailPage) {
+                connectionPage = false
+                connectionDetail = false
+            }
             observedThreadId = state.selectedThreadId
             observedServerId = state.activeServerId
         }
@@ -107,14 +112,19 @@ fun MainScreen(
         addServerRequested = false
         detailPage = false
         connectionPage = false
-        listVisible = true
+        connectionDetail = false
     }
+
+    fun openConnectionSettings(addServer: Boolean) {
+        connectionDetail = !listVisible
+        connectionPage = true
+        addServerRequested = addServer
+    }
+
     val addServerForProject = {
         sessionDialog = false
         addingServerForSession = true
-        addServerRequested = true
-        connectionPage = true
-        listVisible = true
+        openConnectionSettings(addServer = true)
     }
 
     fun openProjectPicker(projectOnly: Boolean) {
@@ -151,18 +161,30 @@ fun MainScreen(
         }
     }
     val listStateHolder = rememberSaveableStateHolder()
-    val threadList: @Composable () -> Unit = {
+    val threadList: @Composable (onNavigate: () -> Unit) -> Unit = { onNavigate ->
         listStateHolder.SaveableStateProvider("thread-list") {
             ProjectThreadList(
                 state = state,
                 actions = actions,
                 query = query,
                 listState = listState,
-                onNewThread = startSession,
-                onNewProject = { openProjectPicker(projectOnly = true) },
+                onNewThread = {
+                    onNavigate()
+                    startSession()
+                },
+                onNewProject = {
+                    onNavigate()
+                    openProjectPicker(projectOnly = true)
+                },
+                onNewProjectThread = { project ->
+                    onNavigate()
+                    actions.createProject(project.serverId, project.name, project.cwd, startThread = true)
+                },
                 onSelect = { projectId, threadId ->
+                    onNavigate()
                     actions.selectProjectThread(projectId, threadId)
                     connectionPage = false
+                    connectionDetail = false
                     detailPage = state.selectedProjectId == projectId && state.selectedThreadId == threadId
                 },
             )
@@ -174,7 +196,13 @@ fun MainScreen(
             returnToBrowser()
         }
         Box(Modifier.fillMaxSize().layerBackdrop(dialogBackdrop)) {
-            if (compact && detailPage && !connectionPage) {
+            if (compact && connectionPage && connectionDetail) {
+                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    IconAction(ClientGlyph.BACK, stringResource(R.string.conversation_back), onClick = returnToBrowser)
+                    notices()
+                    connectionScreen(Modifier.weight(1f))
+                }
+            } else if (compact && detailPage && !connectionPage) {
                 Conversation(
                     state = state,
                     actions = conversationActions,
@@ -210,10 +238,7 @@ fun MainScreen(
                         item(
                             "connection",
                             selected = connectionPage,
-                            onClick = {
-                                connectionPage = true
-                                listVisible = true
-                            },
+                            onClick = { openConnectionSettings(addServer = false) },
                             contentDescription = connectionLabel,
                         ) {
                             Icon(
@@ -221,6 +246,28 @@ fun MainScreen(
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                        }
+                    },
+                    previewCard = { destination, dismiss ->
+                        if (destination == "connection") {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                                ArrowPreference(
+                                    title = stringResource(R.string.nav_connection),
+                                    onClick = {
+                                        dismiss()
+                                        openConnectionSettings(addServer = false)
+                                    },
+                                )
+                                ArrowPreference(
+                                    title = stringResource(R.string.server_add),
+                                    onClick = {
+                                        dismiss()
+                                        openConnectionSettings(addServer = true)
+                                    },
+                                )
+                            }
+                        } else {
+                            threadList(dismiss)
                         }
                     },
                     listCard = {
@@ -231,12 +278,12 @@ fun MainScreen(
                                     if (connectionPage) {
                                         connectionScreen(Modifier)
                                     } else {
-                                        threadList()
+                                        threadList {}
                                     }
                                 }
                             }
                         } else {
-                            threadList()
+                            threadList {}
                         }
                     },
                 ) { shellBackdrop ->
@@ -356,7 +403,7 @@ fun MainScreen(
             onCreated = {
                 sessionDialog = false
                 connectionPage = false
-                listVisible = true
+                connectionDetail = false
             },
             onAddServer = addServerForProject,
             backdrop = dialogBackdrop,

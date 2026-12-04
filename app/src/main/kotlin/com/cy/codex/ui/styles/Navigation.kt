@@ -1,6 +1,5 @@
 package com.cy.codex.ui.styles
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,54 +17,46 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.zIndex
-import top.yukonga.miuix.kmp.anim.folmeSpring
+import com.cy.codex.R
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import kotlin.math.roundToInt
-
-private val ListCardSpring = folmeSpring<Float>(damping = 1f, response = 0.35f)
 
 internal val LocalNavigationLogoBounds = staticCompositionLocalOf<(Rect) -> Unit> { {} }
 
@@ -101,6 +91,7 @@ fun Navigation(
     listCard: (@Composable BoxScope.() -> Unit)? = null,
     listVisible: Boolean = true,
     pageVisible: Boolean = true,
+    previewCard: (@Composable BoxScope.(key: Any, dismiss: () -> Unit) -> Unit)? = null,
     content: @Composable BoxScope.(LayerBackdrop) -> Unit = {},
 ) {
     val tones = shellSurfaceTones()
@@ -120,24 +111,40 @@ fun Navigation(
     val style = GlassCardDefaults.style(backdrop = shellBackdrop)
     val hoverStyle = GlassCardDefaults.style(backdrop = hoverBackdrop)
     val hoverState = remember { NavigationHoverState() }
+    val gapWidth = with(LocalDensity.current) { layout.cardSpacing.toPx() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var railGap by remember { mutableStateOf(Rect.Zero) }
     var logoBounds by remember { mutableStateOf(Rect.Zero) }
     val reportLogo = remember { { bounds: Rect -> logoBounds = bounds } }
+    val previewState = rememberNavigationSecondaryMenuState(listCard != null && !listVisible)
     val latestList by rememberUpdatedState(listCard)
-    val sharedList = remember { movableContentOf { Box(Modifier.fillMaxSize()) { latestList?.invoke(this) } } }
-    Box(modifier = modifier.fillMaxSize()) {
+    val latestPreview by rememberUpdatedState(previewCard)
+    val sharedList =
+        remember {
+            movableContentOf { previewKey: Any? ->
+                Box(Modifier.fillMaxSize()) {
+                    val renderPreview = latestPreview
+                    if (previewKey != null && renderPreview != null) {
+                        key(previewKey) { renderPreview(previewKey, previewState::dismiss) }
+                    } else {
+                        latestList?.invoke(this)
+                    }
+                }
+            }
+        }
+    Box(modifier = modifier.fillMaxSize().navigationOutsidePress(previewState, hoverState)) {
         CompositionLocalProvider(LocalNavigationHover provides hoverState, LocalNavigationLogoBounds provides reportLogo) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val listWidth =
                     if (pageVisible) {
                         layout.listCardWidth(maxWidth)
                     } else {
-                        (maxWidth - layout.railWidth - layout.cardSpacing).coerceAtLeast(0.dp)
+                        (maxWidth - layout.cardMargin * 2 - layout.railWidth - layout.cardSpacing).coerceAtLeast(0.dp)
                     }
                 val showListCard = listCard != null && listWidth > 0.dp
                 // Hover previews a collapsed list; otherwise it labels the icon-only destinations.
-                val previewEnabled = pageVisible && showListCard && !listVisible
-                val previewState = rememberNavigationSecondaryMenuState(previewEnabled)
-                val previewOwnsList = previewEnabled && (previewState.visible.targetState || !previewState.visible.isIdle)
+                val previewEnabled = showListCard && !listVisible
+                val previewOwnsList = previewEnabled && previewState.visible.isPresent
                 val itemLabelsEnabled = listVisible || !showListCard
                 val topGroup =
                     NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled)
@@ -145,12 +152,10 @@ fun Navigation(
                 val bottomGroup =
                     NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled)
                         .apply(bottomItems)
-                val progress by animateFloatAsState(
-                    targetValue = if (showListCard && listVisible) 1f else 0f,
-                    animationSpec = ListCardSpring,
-                    label = "listCardExpansion",
-                )
-                val expansion = progress.coerceIn(0f, 1f)
+                val dockVisible = showListCard && listVisible
+                val dock = remember { NavigationVisibility(dockVisible) }
+                dock.targetState = dockVisible
+                val expansion = dock.progress()
                 val animatedListExtent = (listWidth + layout.cardSpacing) * expansion
                 // Page content clears the floating cards; the page background stays full-window.
                 // The clearance excludes the window's own start inset, which page chrome applies.
@@ -187,41 +192,53 @@ fun Navigation(
                                     .windowInsetsPadding(windowInsets)
                                     .padding(layout.cardMargin),
                         ) {
-                            Box(Modifier.zIndex(1f)) {
-                                NavigationSecondaryMenuCardHoverTracker(previewState) {
-                                    NavigationRailCard(layout, style, header, topGroup, bottomGroup)
-                                }
+                            Box(
+                                Modifier.zIndex(1f).onGloballyPositioned {
+                                    val rail = it.boundsInWindow()
+                                    val left = if (rtl) rail.left - gapWidth else rail.right
+                                    railGap = Rect(left, rail.top, left + gapWidth, rail.bottom)
+                                },
+                            ) {
+                                NavigationRailCard(layout, style, header, topGroup, bottomGroup)
                             }
                             if (showListCard && (listVisible || expansion > 0f)) {
                                 Spacer(Modifier.width(layout.cardSpacing))
-                                CollapsibleListCard(
-                                    layout = layout,
-                                    style = style,
-                                    cardWidth = listWidth,
-                                    logoBounds = logoBounds,
+                                AnchoredNavigationSurface(
+                                    source = railGap.anchorBeside(logoBounds),
                                     progress = expansion,
-                                    active = listVisible,
-                                    content = { NavigationListLayer(live = !previewOwnsList, content = sharedList) },
-                                )
+                                    style = style,
+                                    cornerRadius = layout.cardCornerRadius,
+                                    modifier = Modifier.width(listWidth).fillMaxHeight(),
+                                    surfaceModifier = Modifier.testTag("navigation_docked_surface"),
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxSize().then(if (listVisible) Modifier else Modifier.clearAndSetSemantics {}),
+                                    ) {
+                                        NavigationListLayer(live = !previewOwnsList) { sharedList(null) }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                if (pageVisible && showListCard) {
+                if (showListCard) {
                     NavigationSecondaryMenuOverlay(
                         state = previewState,
+                        railGap = railGap,
                         layout = layout,
                         style = hoverStyle,
                         panelWidth = listWidth,
                         windowInsets = windowInsets,
                         interactive = previewEnabled,
-                        menuContent = { NavigationListLayer(live = previewOwnsList, content = sharedList) },
+                        menuContent = {
+                            NavigationListLayer(live = previewOwnsList) { sharedList(previewState.anchor?.key) }
+                        },
                     )
                 }
             }
         }
         // Rendered last so the pill floats above every card, outside the rail's bounds.
-        NavigationHoverLabels(state = hoverState, backdrop = hoverBackdrop)
+        NavigationHoverLabels(state = hoverState, railGap = railGap, backdrop = hoverBackdrop)
     }
 }
 
@@ -239,61 +256,6 @@ private fun NavigationListLayer(
         },
     ) {
         if (live) content()
-    }
-}
-
-/** The list keeps its final layout while its glass surface follows the logo bounds. */
-@Composable
-private fun CollapsibleListCard(
-    layout: NavigationLayout,
-    style: GlassCardStyle,
-    cardWidth: Dp,
-    logoBounds: Rect,
-    progress: Float,
-    active: Boolean,
-    content: @Composable () -> Unit,
-) {
-    var slotOrigin by remember { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(
-        Modifier.width(cardWidth).fillMaxHeight().onGloballyPositioned { slotOrigin = it.positionInRoot() },
-    ) {
-        val density = LocalDensity.current
-        val width = maxWidth
-        val height = maxHeight
-        val sourceWidth = with(density) { logoBounds.width.toDp() }
-        val sourceHeight = with(density) { logoBounds.height.toDp() }
-        val surfaceWidth = lerp(sourceWidth, width, progress)
-        val surfaceHeight = lerp(sourceHeight, height, progress)
-        val sourceOffset = logoBounds.topLeft - slotOrigin
-        val scale = if (width > 0.dp) surfaceWidth / width else 1f
-        GlassCard(
-            style = style,
-            modifier =
-                Modifier
-                    .align(AbsoluteAlignment.TopLeft)
-                    .absoluteOffset {
-                        IntOffset(
-                            (sourceOffset.x * (1f - progress)).roundToInt(),
-                            (sourceOffset.y * (1f - progress)).roundToInt(),
-                        )
-                    }.size(surfaceWidth, surfaceHeight)
-                    .graphicsLayer { alpha = (progress / 0.25f).coerceIn(0f, 1f) }
-                    .testTag("navigation_docked_surface"),
-            cornerRadius = lerp(sourceWidth / 3f, layout.cardCornerRadius, progress),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
-                    .requiredSize(width, height)
-                    .graphicsLayer {
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = progress
-                    }.then(if (active) Modifier else Modifier.clearAndSetSemantics {}),
-            ) { content() }
-        }
     }
 }
 
@@ -402,22 +364,32 @@ class NavigationScope internal constructor(
                 // Both gesture wrappers must share the tile's touch bounds.
                 NavigationSecondaryMenuOptionTrigger(
                     state = previewState,
+                    itemKey = key,
                     enabled = previewEnabled && enabled,
                     onActivate = onClick,
-                ) {
+                ) { activate ->
                     NavigationItemHoverLabel(
                         text = label,
                         enabled = itemLabelsEnabled && enabled,
-                    ) {
+                    ) { showName ->
                         NavigationItem(
                             selected = selected,
-                            onClick = onClick,
+                            onClick = activate,
                             contentDescription = contentDescription,
-                            modifier = modifier,
+                            modifier = if (previewEnabled && onLongClick == null) modifier.ignoreLongPress() else modifier,
                             enabled = enabled,
                             layout = layout,
-                            onLongClick = onLongClick,
-                            onLongClickLabel = onLongClickLabel,
+                            onLongClick =
+                                if (itemLabelsEnabled) {
+                                    {
+                                        onLongClick?.invoke()
+                                        showName()
+                                    }
+                                } else {
+                                    onLongClick
+                                },
+                            onLongClickLabel =
+                                onLongClickLabel ?: if (itemLabelsEnabled) stringResource(R.string.nav_show_name) else null,
                             interactionSource = interactionSource,
                             selectedContent = selectedContent,
                             content = content,

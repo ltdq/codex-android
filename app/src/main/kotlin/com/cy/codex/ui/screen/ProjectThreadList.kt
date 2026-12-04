@@ -33,6 +33,7 @@ import com.cy.codex.R
 import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
+import com.cy.codex.state.ProjectWorkspace
 import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
@@ -54,6 +55,7 @@ internal fun ProjectThreadList(
     listState: LazyListState,
     onNewThread: () -> Unit,
     onNewProject: () -> Unit,
+    onNewProjectThread: (ProjectWorkspace) -> Unit,
     onSelect: (String, String) -> Unit,
 ) {
     var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -195,7 +197,7 @@ internal fun ProjectThreadList(
                                 }
                             }
                             IconAction(ClientGlyph.PLUS, stringResource(R.string.workspace_new_chat_in, project.name), !state.busy) {
-                                actions.createProject(project.serverId, project.name, project.cwd, startThread = true)
+                                onNewProjectThread(project)
                             }
                         }
                     }

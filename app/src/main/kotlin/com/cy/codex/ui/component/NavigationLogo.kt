@@ -23,7 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -110,7 +110,7 @@ internal fun NavigationLogo(
             modifier =
                 Modifier
                     .size(LogoSize)
-                    .onGloballyPositioned { reportBounds(it.boundsInRoot()) }
+                    .onGloballyPositioned { reportBounds(it.boundsInWindow()) }
                     .squircleClip(LogoCornerRadius)
                     .indication(interactionSource, LocalIndication.current),
             contentAlignment = Alignment.Center,
