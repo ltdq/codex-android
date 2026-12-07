@@ -37,6 +37,9 @@ internal fun threadSummary(thread: JsonObject): ThreadSummary =
         preview = thread.string("preview"),
         cwd = thread.string("cwd"),
         status = threadStatus(thread.obj("status")),
+        parentThreadId = thread.optional("parentThreadId") ?: thread.obj("source").obj("subAgent").obj("thread_spawn").optional("parent_thread_id"),
+        agentName = thread.optional("agentNickname") ?: thread.optional("agentRole"),
+        updatedAt = thread.string("updatedAt").toLongOrNull() ?: 0,
     )
 
 internal fun conversationItem(

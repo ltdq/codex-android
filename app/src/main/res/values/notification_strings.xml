@@ -1,4 +1,5 @@
 <resources>
+    <string name="notification_agent_activity">%1$d 个代理正在工作 · %2$d 个等待你处理</string>
     <string name="notification_connection_channel">SSH 连接</string>
     <string name="notification_request_channel">人工审核与回答</string>
     <string name="notification_connected">SSH 已连接</string>

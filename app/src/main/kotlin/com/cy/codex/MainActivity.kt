@@ -25,7 +25,7 @@ import com.cy.codex.ui.theme.CodexTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.glass.GlassDialog
+import com.cy.codex.ui.component.ShellDialog
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as CodexApplication
@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
                     requestTarget?.let { target ->
                         val request = target.resolve(state)
                         if (request != null) {
-                            GlassDialog(show = true, onDismissRequest = ::closeRequest, backdrop = null) {
+                            ShellDialog(show = true, onDismissRequest = ::closeRequest, backdrop = null) {
                                 ApprovalPanel(state, app.session, request)
                             }
                         } else {
@@ -84,6 +84,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.accountAuthentication.attach(this)
+    }
+
+    override fun onStop() {
+        app.accountAuthentication.detach(this)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -68,10 +68,14 @@ import com.cy.codex.state.ConversationItem
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
 import com.cy.codex.ui.component.CodexLogo
+import com.cy.codex.ui.component.ShellDialog
+import com.cy.codex.ui.component.focusedImePadding
 import com.cy.codex.ui.markdown.CodexMarkdown
 import com.cy.codex.ui.markdown.ExportTextButton
 import com.cy.codex.ui.markdown.TranscriptFormat
 import com.cy.codex.ui.markdown.shouldExportText
+import com.cy.codex.ui.styles.GlassCard
+import com.cy.codex.ui.styles.GlassCardDefaults
 import com.cy.codex.ui.styles.shellSurfaceTones
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -81,12 +85,11 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
-import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
 import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
@@ -105,6 +108,8 @@ internal fun Conversation(
     actions: ClientActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onChooseAgent: (() -> Unit)? = null,
+    pageBackdrop: LayerBackdrop = rememberLayerBackdrop(backgroundColor = shellSurfaceTones().background),
 ) {
     val thread =
         state.threads.firstOrNull {
@@ -112,9 +117,6 @@ internal fun Conversation(
         }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val background = shellSurfaceTones().background
-    val backgroundBackdrop = rememberLayerBackdrop(backgroundColor = background)
-    val pageBackdrop = rememberLayerBackdrop(backgroundColor = background)
     val actionsLabel = stringResource(R.string.conversation_actions)
     val backLabel = stringResource(R.string.conversation_back)
     val latestLabel = stringResource(R.string.conversation_latest)
@@ -156,48 +158,32 @@ internal fun Conversation(
         val windowHeight = maxHeight
         val shortWindow = windowHeight < 480.dp
         val tightHeight = windowHeight < 300.dp
-        // Bars sample the underlay. Only menus and dialogs sample the composed page.
-        Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop)) {
-            Box(Modifier.matchParentSize().layerBackdrop(backgroundBackdrop).background(background))
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+        ConversationFrame(
+            modifier = Modifier.layerBackdrop(pageBackdrop),
+            header = { backdrop ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    HeaderButton(ClientGlyph.BACK, backLabel, backgroundBackdrop, onClick = onBack)
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MiuixTheme.textStyles.title4,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val location = listOfNotNull(serverName, projectName.takeIf(String::isNotBlank)).joinToString(" · ")
-                        if (location.isNotEmpty()) {
-                            Text(
-                                text = location,
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                    HeaderButton(ClientGlyph.BACK, backLabel, backdrop, onClick = onBack)
+                    val location = listOfNotNull(serverName, projectName.takeIf(String::isNotBlank)).joinToString(" · ")
+                    ConversationTitle(title, location, backdrop, Modifier.weight(1f))
+                    if (!following) HeaderButton(ClientGlyph.DOWN, latestLabel, backdrop, onClick = goToLatest)
+                    onChooseAgent?.let { choose ->
+                        HeaderButton(ClientGlyph.AGENTS, stringResource(R.string.agent_conversations), backdrop, onClick = choose)
                     }
-                    if (!following) HeaderButton(ClientGlyph.DOWN, latestLabel, backgroundBackdrop, onClick = goToLatest)
                     HeaderButton(
                         ClientGlyph.MORE,
                         actionsLabel,
-                        backgroundBackdrop,
+                        backdrop,
                         modifier = Modifier.glassPopupAnchor(actionsAnchor, cornerRadius = 24.dp),
                         iconModifier = Modifier.glassPopupAnchorContent(actionsAnchor),
                         onClick = { showInfoMenu = true },
                     )
                 }
-                HorizontalDivider()
+            },
+            notices = {
                 Column(
                     Modifier
                         .widthIn(max = 800.dp)
@@ -207,73 +193,8 @@ internal fun Conversation(
                 ) {
                     ClientNotices(state, actions)
                 }
-                LazyColumn(
-                    state = listState,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(vertical = 8.dp)
-                            .testTag("conversation-timeline"),
-                    verticalArrangement = if (state.items.isEmpty()) Arrangement.Center else Arrangement.spacedBy(20.dp, Alignment.Bottom),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (state.hasOlder) {
-                        item {
-                            Button(onClick = actions::loadOlder, enabled = canStartThread) {
-                                Text(stringResource(R.string.conversation_older))
-                            }
-                        }
-                    }
-                    if (state.items.isEmpty()) {
-                        item {
-                            Column(
-                                Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(28.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                if (!shortWindow) CodexLogo(Modifier.size(44.dp))
-                                Text(
-                                    if (projectName.isEmpty()) {
-                                        stringResource(R.string.thread_empty_conversation)
-                                    } else {
-                                        stringResource(R.string.conversation_project_prompt, projectName)
-                                    },
-                                    style = MiuixTheme.textStyles.title2,
-                                    textAlign = TextAlign.Center,
-                                )
-                                if (state.selectedThreadId == null) {
-                                    Button(
-                                        onClick = actions::newThread,
-                                        enabled = canStartThread,
-                                    ) { Text(stringResource(R.string.thread_new)) }
-                                }
-                            }
-                        }
-                    }
-                    items(
-                        state.items,
-                        key = { "${it.turnId}/${it.id}" },
-                        contentType = { it.kind },
-                    ) { item ->
-                        Box(
-                            Modifier
-                                .widthIn(max = 800.dp)
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .testTag("conversation-entry/${item.id}"),
-                        ) {
-                            ConversationEntry(
-                                item,
-                                followTail = item === state.items.lastOrNull() && following,
-                                onBrowsePage = {
-                                    browsingPage = true
-                                    following = false
-                                },
-                            )
-                        }
-                    }
-                }
+            },
+            footer = { backdrop ->
                 Column(
                     Modifier
                         .widthIn(max = 800.dp)
@@ -303,13 +224,77 @@ internal fun Conversation(
                         actions = actions,
                         editorHeight = (windowHeight / 4).coerceIn(40.dp, 160.dp),
                         tightHeight = tightHeight,
-                        backdrop = backgroundBackdrop,
+                        backdrop = backdrop,
                         onOpenModelMenu = { modelMenu = true },
                     )
                 }
+            },
+        ) { padding ->
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("conversation-timeline"),
+                contentPadding = padding,
+                verticalArrangement = if (state.items.isEmpty()) Arrangement.Center else Arrangement.spacedBy(20.dp, Alignment.Bottom),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (state.hasOlder) {
+                    item {
+                        Button(onClick = actions::loadOlder, enabled = canStartThread) {
+                            Text(stringResource(R.string.conversation_older))
+                        }
+                    }
+                }
+                if (state.items.isEmpty()) {
+                    item {
+                        Column(
+                            Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (!shortWindow) CodexLogo(Modifier.size(44.dp))
+                            Text(
+                                if (projectName.isEmpty()) {
+                                    stringResource(R.string.thread_empty_conversation)
+                                } else {
+                                    stringResource(R.string.conversation_project_prompt, projectName)
+                                },
+                                style = MiuixTheme.textStyles.title2,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (state.selectedThreadId == null) {
+                                Button(
+                                    onClick = actions::newThread,
+                                    enabled = canStartThread,
+                                ) { Text(stringResource(R.string.thread_new)) }
+                            }
+                        }
+                    }
+                }
+                items(
+                    state.items,
+                    key = { "${it.turnId}/${it.id}" },
+                    contentType = { it.kind },
+                ) { item ->
+                    Box(
+                        Modifier
+                            .widthIn(max = 800.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .testTag("conversation-entry/${item.id}"),
+                    ) {
+                        ConversationEntry(
+                            item,
+                            followTail = item === state.items.lastOrNull() && following,
+                            onBrowsePage = {
+                                browsingPage = true
+                                following = false
+                            },
+                        )
+                    }
+                }
             }
         }
-        GlassDialog(
+        ShellDialog(
             show = showApprovals && state.approvals.isNotEmpty(),
             onDismissRequest = { showApprovals = false },
             backdrop = pageBackdrop,
@@ -334,7 +319,7 @@ internal fun Conversation(
 }
 
 @Composable
-private fun HeaderButton(
+internal fun HeaderButton(
     glyph: ClientGlyph,
     label: String,
     backdrop: Backdrop,
@@ -360,7 +345,7 @@ private fun HeaderButton(
 private suspend fun LazyListState.scrollToLatest(index: Int) {
     scrollToItem(index)
     val last = layoutInfo.visibleItemsInfo.lastOrNull { it.index == index } ?: return
-    val overflow = last.offset + last.size - layoutInfo.viewportEndOffset
+    val overflow = last.offset + last.size + layoutInfo.afterContentPadding - layoutInfo.viewportEndOffset
     if (overflow > 0) scrollToItem(index, overflow)
 }
 
@@ -434,7 +419,7 @@ private fun BoxScope.ConversationActionsMenu(
     action?.let { operation ->
         val rename = operation == ThreadAction.Rename
         val name = rememberTextFieldState(thread?.title.orEmpty())
-        GlassDialog(
+        ShellDialog(
             show = true,
             backdrop = backdrop,
             onDismissRequest = { action = null },
@@ -453,7 +438,7 @@ private fun BoxScope.ConversationActionsMenu(
                 if (rename) {
                     GlassTextField(
                         state = name,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusedImePadding(),
                         label = stringResource(R.string.conversation_name),
                         lineLimits = TextFieldLineLimits.SingleLine,
                     )
@@ -485,7 +470,7 @@ private fun BoxScope.ConversationActionsMenu(
 private enum class ThreadAction { Rename, Archive }
 
 @Composable
-private fun ConversationEntry(
+internal fun ConversationEntry(
     item: ConversationItem,
     followTail: Boolean,
     onBrowsePage: () -> Unit,
@@ -668,12 +653,10 @@ private fun Composer(
             )
         }
     }
-    GlassFloatingToolbar(
-        modifier = Modifier.fillMaxWidth(),
-        backdrop = backdrop,
-        style = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f),
-        cornerRadius = 24.dp,
-        outSidePadding = PaddingValues(0.dp),
+    GlassCard(
+        modifier = Modifier.fillMaxWidth().focusedImePadding(),
+        style = GlassCardDefaults.style(backdrop, containerColor = MiuixTheme.colorScheme.surfaceContainerHigh),
+        cornerRadius = 28.dp,
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -786,7 +769,7 @@ private fun ModelPicker(
     val model = state.currentModel()
     var choosingModel by rememberSaveable { mutableStateOf(model?.efforts.isNullOrEmpty()) }
     val enabled = state.connection == ConnectionStatus.CONNECTED && state.activeTurnId == null && !state.busy
-    GlassDialog(
+    ShellDialog(
         show = true,
         onDismissRequest = onDismiss,
         backdrop = backdrop,

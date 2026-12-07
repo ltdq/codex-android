@@ -23,7 +23,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +39,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -44,13 +48,14 @@ class CodexSession(
 ) : ClientActions {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = ConnectionStore(application)
+    private val vault = application.sshAccountVault
     private val mutableState = MutableStateFlow(store.initialState())
     val state = mutableState.asStateFlow()
     private var rpc: RpcClient? = null
     private var connectionJob: Job? = null
     private val operationScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private var reconnectJob: Job? = null
-    private var credentials: SshCredentials? = null
+    private var identity: SshIdentity? = null
     private var generation = 0
     private var retryCount = 0
     private var cursor: String? = null
@@ -82,6 +87,8 @@ class CodexSession(
         password: String,
         privateKey: ByteArray?,
         passphrase: String,
+        accountId: String?,
+        accountLabel: String?,
     ) {
         if (state.value.busy) {
             privateKey?.fill(0)
@@ -90,17 +97,92 @@ class CodexSession(
         scope.launch {
             mutableState.update { it.copy(busy = true, error = null) }
             try {
-                saveServerProfile(id, name, profile, password, privateKey, passphrase)
+                saveServerProfile(id, name, profile, password, privateKey, passphrase, accountId, accountLabel)
                 mutableState.update { it.copy(serverSaveRevision = it.serverSaveRevision + 1) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                mutableState.update { it.copy(error = error.message) }
+                mutableState.update { it.copy(error = error.localizedMessage ?: message(R.string.ssh_key_unavailable)) }
             } finally {
                 privateKey?.fill(0)
                 mutableState.update { it.copy(busy = false) }
             }
         }
+    }
+
+    private suspend fun unlock(account: SshAccount): SshIdentity {
+        val value =
+            vault.unlock(account) {
+                SshIdentity(
+                    requireNotNull(account.legacyUsername) { message(R.string.ssh_key_unavailable) },
+                    requireNotNull(store.legacyCredentials(account.id)) { message(R.string.client_credentials_required) },
+                )
+            }
+        if (account.legacyUsername != null) {
+            mutableState.update { state ->
+                state.copy(
+                    sshAccounts = state.sshAccounts.map { if (it.id == account.id) it.copy(legacyUsername = null) else it },
+                    servers = state.servers.map {
+                        if (it.accountId == account.id) it.copy(profile = it.profile.copy(username = "")) else it
+                    },
+                )
+            }
+            store.saveCatalog(state.value)
+            store.removeLegacyCredentials(account.id)
+        }
+        return value
+    }
+
+    private suspend fun newAccount(
+        label: String,
+        username: String,
+        credentials: SshCredentials,
+    ): SshAccount {
+        require(label.isNotBlank() && username.isNotBlank() && '\u0000' !in username)
+        require(credentials.password.isNotEmpty() || credentials.privateKey != null) { message(R.string.client_credentials_required) }
+        val account = SshAccount(UUID.randomUUID().toString(), label.trim())
+        try {
+            vault.seal(account) { SshIdentity(username, credentials) }
+        } catch (failure: Exception) {
+            vault.remove(account.id)
+            throw failure
+        }
+        return account
+    }
+
+    override suspend fun createSshAccount(
+        label: String,
+        username: String,
+        password: String,
+        privateKey: ByteArray?,
+        passphrase: String,
+    ) {
+        try {
+            val account = newAccount(label, username, SshCredentials(password, privateKey, passphrase))
+            mutableState.update { it.copy(sshAccounts = it.sshAccounts + account) }
+            store.saveCatalog(state.value)
+        } finally {
+            privateKey?.fill(0)
+        }
+    }
+
+    override suspend fun viewSshAccount(id: String): SshAccountDetails {
+        val account = state.value.sshAccounts.first { it.id == id }
+        val identity = unlock(account)
+        val servers = state.value.servers.filter { it.accountId == id }
+        val hosts = withContext(Dispatchers.IO) {
+            servers.map { it.profile.address to store.knownHost(it.profile) }.distinct()
+        }
+        identity.credentials.privateKey?.fill(0)
+        return SshAccountDetails(identity.username, identity.credentials.privateKey != null, hosts)
+    }
+
+    override suspend fun removeSshAccount(id: String) {
+        require(state.value.servers.none { it.accountId == id }) { message(R.string.ssh_account_in_use) }
+        mutableState.update { it.copy(sshAccounts = it.sshAccounts.filterNot { row -> row.id == id }) }
+        store.saveCatalog(state.value)
+        vault.remove(id)
+        store.removeLegacyCredentials(id)
     }
 
     private suspend fun saveServerProfile(
@@ -110,54 +192,43 @@ class CodexSession(
         password: String,
         privateKey: ByteArray?,
         passphrase: String,
+        accountId: String? = null,
+        accountLabel: String? = null,
     ): RemoteServer {
-        require(name.isNotBlank() && profile.isValid) { message(R.string.client_invalid_profile) }
         val previous = state.value.servers.find { it.id == id }
-        val sameHost = previous?.profile?.host == profile.host && previous.profile.port == profile.port
-        val sameAccount = sameHost && previous.profile.username == profile.username
-        val server =
-            RemoteServer(
-                id ?: UUID.randomUUID().toString(),
-                name.trim(),
-                profile.copy(fingerprint = if (sameHost) previous.profile.fingerprint else ""),
-            )
         val supplied = password.isNotEmpty() || privateKey != null
-        require(supplied || sameAccount) { message(R.string.client_credentials_required) }
-        if (state.value.activeServerId == server.id && previous?.profile != server.profile) {
+        val account = if (supplied) {
+            require(name.isNotBlank() && profile.isValid) { message(R.string.client_invalid_profile) }
+            newAccount(accountLabel ?: name, profile.username, SshCredentials(password, privateKey, passphrase))
+        } else {
+            val saved = state.value.sshAccounts.firstOrNull { it.id == (accountId ?: previous?.accountId) }
+                ?: error(message(R.string.client_credentials_required))
+            val identity = unlock(saved)
+            identity.credentials.privateKey?.fill(0)
+            require(name.isNotBlank() && profile.copy(username = identity.username).isValid) { message(R.string.client_invalid_profile) }
+            saved
+        }
+        val server = RemoteServer(
+            id ?: UUID.randomUUID().toString(),
+            name.trim(),
+            profile.copy(username = "", fingerprint = ""),
+            account.id,
+        )
+        val endpointChanged = previous != null && (previous.profile.copy(username = "", fingerprint = "") != server.profile ||
+            previous.accountId != account.id)
+        if (state.value.activeServerId == server.id && endpointChanged) {
             disconnect()
             clearConversation()
             mutableState.update { it.copy(busy = true) }
         }
-        withContext(Dispatchers.IO) {
-            if (supplied) {
-                store.saveCredentials(server.id, SshCredentials(password, privateKey, passphrase))
-            } else {
-                require(store.credentials(server.id)?.also { it.privateKey?.fill(0) } != null) {
-                    message(R.string.client_credentials_required)
-                }
-            }
-        }
-        val endpointChanged =
-            previous != null && (
-                !sameAccount ||
-                    previous.profile.codexCommand != server.profile.codexCommand
+        mutableState.update { state ->
+            state.copy(
+                servers = state.servers.filterNot { it.id == server.id } + server,
+                sshAccounts = if (supplied) state.sshAccounts + account else state.sshAccounts,
+                threads = if (endpointChanged) state.threads.filterNot { it.serverId == server.id } else state.threads,
             )
-        val next =
-            state.value.copy(
-                servers = state.value.servers.filterNot { it.id == server.id } + server,
-                threads =
-                    if (endpointChanged) {
-                        state.value.threads.filterNot { it.serverId == server.id }
-                    } else {
-                        state.value.threads
-                    },
-            )
-        store.saveCatalog(next)
-        mutableState.value = next
-        if (state.value.activeServerId == server.id && supplied) {
-            credentials?.privateKey?.fill(0)
-            credentials = null
         }
+        store.saveCatalog(state.value)
         return server
     }
 
@@ -165,8 +236,6 @@ class CodexSession(
         if (state.value.busy) return
         if (state.value.activeServerId == id) {
             disconnect()
-            credentials?.privateKey?.fill(0)
-            credentials = null
             clearConversation()
             mutableState.update {
                 it.copy(
@@ -177,7 +246,7 @@ class CodexSession(
                 )
             }
         }
-        store.removeCredentials(id)
+        store.removeDrafts(id)
         mutableState.update {
             it.copy(
                 servers = it.servers.filterNot { server -> server.id == id },
@@ -270,6 +339,7 @@ class CodexSession(
         mutableState.update {
             ClientState(
                 servers = it.servers,
+                sshAccounts = it.sshAccounts,
                 projects = it.projects,
                 threads = it.threads,
                 serverSaveRevision = it.serverSaveRevision,
@@ -339,11 +409,17 @@ class CodexSession(
             mutableState.update { it.copy(busy = true, error = null) }
             try {
                 require(cwd.isBlank() || cwd.startsWith('/')) { message(R.string.client_absolute_cwd) }
-                val existing =
-                    state.value.servers.find {
-                        it.profile.host == profile.host &&
-                            it.profile.port == profile.port && it.profile.username == profile.username
+                val existing = state.value.servers.firstOrNull { candidate ->
+                    if (!candidate.profile.host.equals(profile.host, ignoreCase = true) || candidate.profile.port != profile.port) {
+                        return@firstOrNull false
                     }
+                    val account = state.value.sshAccounts.first { it.id == candidate.accountId }
+                    val username = account.legacyUsername ?: unlock(account).let { login ->
+                        login.credentials.privateKey?.fill(0)
+                        login.username
+                    }
+                    username == profile.username
+                }
                 val server =
                     saveServerProfile(
                         existing?.id,
@@ -379,6 +455,7 @@ class CodexSession(
                     it
                         .copy(
                             connection = ConnectionStatus.CONNECTING,
+                            loadedThreadStatuses = emptyMap(),
                             busy = true,
                             hostChallenge = null,
                             loginChallenge = null,
@@ -392,14 +469,11 @@ class CodexSession(
                         application.localNetworkPermission.beforeFirstConnection()
                     }
                     val serverId = requireNotNull(state.value.activeServerId)
-                    if (credentials == null) {
-                        credentials =
-                            withContext(Dispatchers.IO) {
-                                store.credentials(serverId)
-                            }
-                    }
-                    requireNotNull(credentials) { message(R.string.client_credentials_required) }
-                    val connection = SshTransport.connect(state.value.profile, requireNotNull(credentials))
+                    val server = state.value.servers.first { it.id == serverId }
+                    val login = identity ?: unlock(state.value.sshAccounts.first { it.id == server.accountId }).also { identity = it }
+                    val fingerprint = withContext(Dispatchers.IO) { store.knownHost(server.profile) }
+                    val profile = server.profile.copy(username = login.username, fingerprint = fingerprint)
+                    val connection = SshTransport.connect(profile, login.credentials)
                     if (generation != epoch) {
                         connection.close()
                         return@launch
@@ -437,14 +511,7 @@ class CodexSession(
                     mutableState.update {
                         it.copy(connection = ConnectionStatus.CONNECTED, serverVersion = initialized.string("userAgent"), error = null)
                     }
-                    mutableState.update {
-                        it.copy(
-                            servers =
-                                it.servers.map { server ->
-                                    if (server.id == serverId) server.copy(profile = it.profile) else server
-                                },
-                        )
-                    }
+                    loadThreadStatuses()
                     store.saveCatalog(state.value)
                     try {
                         readAccount(client)
@@ -477,7 +544,7 @@ class CodexSession(
                             it.copy(
                                 connection = ConnectionStatus.VERIFYING_HOST,
                                 busy = false,
-                                hostChallenge = HostChallenge(challenge.host, challenge.fingerprint, challenge.changed),
+                                hostChallenge = HostChallenge(challenge.host, challenge.fingerprint, challenge.changed, challenge.previousFingerprint),
                             )
                         }
                     }
@@ -488,10 +555,15 @@ class CodexSession(
                         rpc?.close()
                         rpc = null
                         val status = if (retryCount > 0) scheduleReconnect() else ConnectionStatus.DISCONNECTED
+                        if (status == ConnectionStatus.DISCONNECTED) {
+                            identity?.credentials?.privateKey?.fill(0)
+                            identity = null
+                        }
                         mutableState.update {
                             it
                                 .copy(
                                     connection = status,
+                                    loadedThreadStatuses = emptyMap(),
                                     loginChallenge = null,
                                     activeTurnId = null,
                                     executionStatus = "",
@@ -569,8 +641,19 @@ class CodexSession(
     override fun trustHost() {
         val challenge = state.value.hostChallenge ?: return
         retryCount = 0
-        mutableState.update { it.copy(profile = it.profile.copy(fingerprint = challenge.fingerprint), hostChallenge = null) }
-        openConnection()
+        val profile = state.value.profile
+        mutableState.update { it.copy(hostChallenge = null, busy = true) }
+        connectionJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.trustHost(profile, challenge.fingerprint) }
+                openConnection()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                disconnect()
+                mutableState.update { it.copy(error = error.localizedMessage) }
+            }
+        }
     }
 
     override fun rejectHost() {
@@ -586,11 +669,12 @@ class CodexSession(
         rpc?.close()
         rpc = null
         requests.clear()
-        credentials?.privateKey?.fill(0)
-        credentials = null
+        identity?.credentials?.privateKey?.fill(0)
+        identity = null
         mutableState.update {
             it.copy(
                 connection = ConnectionStatus.DISCONNECTED,
+                loadedThreadStatuses = emptyMap(),
                 hostChallenge = null,
                 loginChallenge = null,
                 busy = false,
@@ -662,15 +746,17 @@ class CodexSession(
         cursor = response.optional("nextCursor")
         val values = response.array("data").mapNotNull { (it as? JsonObject)?.let(::scopedSummary) }
         val serverId = state.value.activeServerId
+        val loaded = values.filter { it.status.isNotBlank() && it.status != "notLoaded" }.associate { it.id to it.status }
         mutableState.update {
             it.copy(
+                loadedThreadStatuses = loaded + it.loadedThreadStatuses,
                 threads =
                     (
                         (
                             if (append) {
                                 it.threads
                             } else {
-                                it.threads.filterNot { thread -> thread.serverId == serverId }
+                                it.threads.filterNot { thread -> thread.serverId == serverId && thread.parentThreadId == null }
                             }
                         ) + values
                     ).distinctBy { thread -> thread.serverId to thread.id },
@@ -690,7 +776,7 @@ class CodexSession(
 
     private fun saveThreads() {
         val projects = state.value.projects.toMutableList()
-        state.value.threads.forEach { thread ->
+        state.value.threads.filter { it.parentThreadId == null }.forEach { thread ->
             if (projects.none { it.serverId == thread.serverId && it.cwd == thread.cwd }) {
                 projects +=
                     ProjectWorkspace(
@@ -706,6 +792,64 @@ class CodexSession(
     }
 
     override fun selectThread(id: String) = operation { resume(it, id) }
+
+    private fun loadThreadStatuses() = operation(independent = true) { client ->
+        var cursor: String? = null
+        do {
+            val page = client.request(
+                "thread/loaded/list",
+                buildJsonObject {
+                    put("limit", 100)
+                    cursor?.let { put("cursor", it) }
+                },
+            ) as JsonObject
+            for (ids in page.array("data").map { it.display() }.chunked(8)) {
+                val statuses = coroutineScope {
+                    ids.map { id ->
+                        async {
+                            try {
+                                val response = client.request("thread/read", buildJsonObject { put("threadId", id) }) as JsonObject
+                                id to threadStatus(response.obj("thread").obj("status"))
+                            } catch (_: IOException) {
+                                // A loaded ephemeral thread can disappear before its metadata is read.
+                                null
+                            }
+                        }
+                    }.awaitAll().filterNotNull().toMap()
+                }
+                if (rpc !== client) return@operation
+                // Status notifications received during these reads are newer than the snapshot.
+                mutableState.update { it.copy(loadedThreadStatuses = statuses + it.loadedThreadStatuses) }
+            }
+            cursor = page.optional("nextCursor")
+        } while (cursor != null)
+    }
+
+    private fun refreshAgentThreads(rootId: String) = operation(independent = true) { client ->
+        val found = mutableListOf<ThreadSummary>()
+        var next: String? = null
+        do {
+            val page =
+                client.request(
+                    "thread/list",
+                    buildJsonObject {
+                        put("ancestorThreadId", rootId)
+                        put("sourceKinds", JsonArray(listOf(JsonPrimitive("subAgentThreadSpawn"))))
+                        put("modelProviders", JsonArray(emptyList()))
+                        put("sortKey", "updated_at")
+                        put("limit", 100)
+                        next?.let { put("cursor", it) }
+                    },
+                ) as JsonObject
+            found += page.array("data").filterIsInstance<JsonObject>().map(::scopedSummary).filter { it.parentThreadId != null }
+            next = page.optional("nextCursor")
+        } while (next != null)
+        mutableState.update { current ->
+            val previous = current.descendantsOf(rootId).toSet()
+            current.copy(threads = (current.threads.filterNot { it in previous } + found).distinctBy { it.serverId to it.id })
+        }
+        store.saveCatalog(state.value)
+    }
 
     private suspend fun resume(
         client: RpcClient,
@@ -776,6 +920,7 @@ class CodexSession(
                     loadHistory(client, id, false)
                 }
             }
+            refreshAgentThreads(id)
         } finally {
             if (epoch == generation) {
                 hydratingThread = null
@@ -791,29 +936,43 @@ class CodexSession(
         id: String,
         older: Boolean,
     ) {
-        val response =
-            client.request(
-                "thread/turns/list",
-                buildJsonObject {
-                    put("threadId", id)
-                    put("limit", 20)
-                    put("sortDirection", "desc")
-                    put("itemsView", "full")
-                    if (older) historyCursor?.let { put("cursor", it) }
-                },
-            ) as JsonObject
-        if (state.value.selectedThreadId != id) return
-        applyHistory(response)
+        val response = readTurnsPage(client, id, historyCursor.takeIf { older })
+        if (state.value.selectedThreadId == id) applyHistory(response)
     }
+
+    private suspend fun readTurnsPage(
+        client: RpcClient,
+        id: String,
+        cursor: String?,
+    ): JsonObject =
+        client.request(
+            "thread/turns/list",
+            buildJsonObject {
+                put("threadId", id)
+                put("limit", 20)
+                put("sortDirection", "desc")
+                put("itemsView", "full")
+                cursor?.let { put("cursor", it) }
+            },
+        ) as JsonObject
+
+    override suspend fun readAgentHistory(
+        id: String,
+        cursor: String?,
+    ): AgentHistoryPage {
+        val page = readTurnsPage(checkNotNull(rpc) { message(R.string.client_disconnected) }, id, cursor)
+        return AgentHistoryPage(historyItems(page.array("data").filterIsInstance<JsonObject>().reversed()), page.optional("nextCursor"))
+    }
+
+    private fun historyItems(turns: List<JsonObject>): List<ConversationItem> =
+        turns.flatMap { turn ->
+            turn.array("items").filterIsInstance<JsonObject>().map { item -> conversationItem(item, turn.string("id")) }
+        }
 
     private fun applyHistory(response: JsonObject) {
         historyCursor = response.optional("nextCursor")
         val turns = response.array("data").filterIsInstance<JsonObject>().reversed()
-        val history =
-            turns.flatMap { turn ->
-                turn.array("items").mapNotNull { (it as? JsonObject)?.let { item -> conversationItem(item, turn.string("id")) } }
-            }
-        reducer.hydrate(history, turns.filter { it.string("status") != "inProgress" }.map { it.string("id") }.toSet())
+        reducer.hydrate(historyItems(turns), turns.filter { it.string("status") != "inProgress" }.map { it.string("id") }.toSet())
         val running = turns.lastOrNull { it.string("status") == "inProgress" && it.string("id") !in closedTurns }
         mutableState.update {
             it.copy(
@@ -1021,6 +1180,7 @@ class CodexSession(
                     it
                         .copy(
                             connection = status,
+                            loadedThreadStatuses = emptyMap(),
                             loginChallenge = null,
                             activeTurnId = null,
                             executionStatus = "",
@@ -1076,6 +1236,7 @@ class CodexSession(
             val summary = scopedSummary(params.obj("thread"))
             mutableState.update {
                 it.copy(
+                    loadedThreadStatuses = it.loadedThreadStatuses + (summary.id to summary.status),
                     threads =
                         (listOf(summary) + it.threads)
                             .distinctBy { thread -> thread.serverId to thread.id },
@@ -1085,6 +1246,10 @@ class CodexSession(
             return
         }
         val threadId = params.string("threadId")
+        if (method == "thread/closed") {
+            mutableState.update { it.copy(loadedThreadStatuses = it.loadedThreadStatuses + (threadId to "notLoaded")) }
+            return
+        }
         if (method == "thread/name/updated") {
             mutableState.update {
                 it.copy(
@@ -1105,7 +1270,10 @@ class CodexSession(
         }
         if (method == "thread/archived" || method == "thread/deleted") {
             mutableState.update {
-                it.copy(threads = it.threads.filterNot { thread -> thread.serverId == state.value.activeServerId && thread.id == threadId })
+                it.copy(
+                    threads = it.threads.filterNot { thread -> thread.serverId == state.value.activeServerId && thread.id == threadId },
+                    loadedThreadStatuses = it.loadedThreadStatuses + (threadId to "notLoaded"),
+                )
             }
             if (state.value.selectedThreadId == threadId) clearConversation()
             state.value.activeServerId?.let { store.saveDraft(it, threadId, "") }
@@ -1113,15 +1281,17 @@ class CodexSession(
             return
         }
         if (method == "thread/status/changed") {
+            val status = threadStatus(params.obj("status"))
             mutableState.update {
                 it
                     .copy(
+                        loadedThreadStatuses = it.loadedThreadStatuses + (threadId to status),
                         threads =
                             it.threads.map { thread ->
                                 if (thread.serverId == state.value.activeServerId &&
                                     thread.id == threadId
                                 ) {
-                                    thread.copy(status = threadStatus(params.obj("status")))
+                                    thread.copy(status = status, updatedAt = System.currentTimeMillis() / 1000)
                                 } else {
                                     thread
                                 }
@@ -1138,6 +1308,14 @@ class CodexSession(
             }
         }
         if (threadId != state.value.selectedThreadId) {
+            if (method == "item/completed" || method == "turn/started" || method == "turn/completed") {
+                mutableState.update { state ->
+                    val agent = state.threads.find { it.id == threadId && it.serverId == state.activeServerId && it.parentThreadId != null }
+                    if (agent == null) state else state.copy(
+                        threads = state.threads.map { if (it == agent) it.copy(updatedAt = System.currentTimeMillis() / 1000) else it },
+                    )
+                }
+            }
             return
         }
         val turnId = params.string("turnId")
@@ -1167,6 +1345,7 @@ class CodexSession(
 
             "item/started", "item/completed" -> {
                 val item = params.obj("item")
+                if (method == "item/completed" && item.string("type") == "collabAgentToolCall") refreshAgentThreads(threadId)
                 reducer.item(item, turnId, method == "item/completed")
                 if (item.string("type") == "userMessage") {
                     val text = conversationItem(item, turnId).text

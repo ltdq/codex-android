@@ -4,7 +4,6 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.NotificationManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -17,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cy.codex.remote.SshProfile
 import com.cy.codex.state.ConnectionStatus
+import com.cy.codex.ui.startForegroundActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -63,7 +63,6 @@ class ApprovalRoundTripTest {
         shell("am start -W -a android.intent.action.MAIN -c android.intent.category.HOME")
         automation.waitForIdle(200, 5000)
         var lastExpansion = 0L
-        var label: AccessibilityNodeInfo? = null
 
         fun findLabel(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             if (node.text?.toString() == context.getString(title) && node.isVisibleToUser) return node
@@ -72,22 +71,26 @@ class ApprovalRoundTripTest {
             }
             return null
         }
-        await("notification visible in Android SystemUI") {
+        await("open the request from the system notification shade") {
+            if (automation.rootInActiveWindow?.packageName == context.packageName) return@await true
             val now = SystemClock.elapsedRealtime()
-            if (now - lastExpansion > 1000) {
-                shell("cmd statusbar expand-notifications")
-                lastExpansion = now
-            }
-            label =
+            if (now - lastExpansion < 1200) return@await false
+            lastExpansion = now
+            val label =
                 automation.windows
                     .asSequence()
                     .mapNotNull { it.root }
                     .filter { it.packageName?.toString() == "com.android.systemui" }
                     .firstNotNullOfOrNull(::findLabel)
-            label != null
+            if (label == null) {
+                shell("cmd statusbar expand-notifications")
+            } else {
+                // On grouped notifications the first tap can expand the group in place.
+                val bounds = Rect().also(label::getBoundsInScreen)
+                shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
+            }
+            false
         }
-        val bounds = Rect().also { requireNotNull(label).getBoundsInScreen(it) }
-        shell("input tap ${bounds.centerX()} ${bounds.centerY()}")
     }
 
     @Test
@@ -119,10 +122,10 @@ class ApprovalRoundTripTest {
 
         fun click(label: String) {
             val button = hasText(label) and hasClickAction()
-            compose.waitUntil(10000) { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10000) { compose.onAllNodes(button).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
             compose.onNode(button).performSemanticsAction(SemanticsActions.OnClick)
         }
-        val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val activity = startForegroundActivity(MainActivity::class.java)
         try {
             act { session.connect(profile, "/fixture", "", key, "") }
             await("fingerprint challenge") { session.state.value.hostChallenge != null }
@@ -134,7 +137,7 @@ class ApprovalRoundTripTest {
             act { session.trustHost() }
             await("two pending requests on connected SSH") {
                 session.state.value.connection == ConnectionStatus.CONNECTED && session.state.value.approvals.size == 2 &&
-                    pendingAlerts() == 2
+                    session.state.value.agentActivity() == AgentActivity(2, 3) && pendingAlerts() == 2
             }
             openFromShade(app, R.string.notification_approval)
             click(app.getString(R.string.approval_decline))
@@ -147,12 +150,16 @@ class ApprovalRoundTripTest {
                     .any { it.id == "round-trip-ok" } &&
                     session.state.value.approvals
                         .isEmpty() &&
-                    pendingAlerts() == 0
+                    session.state.value.agentActivity() == AgentActivity(1, 0) && pendingAlerts() == 0
             }
         } finally {
             act {
                 activity.finish()
                 session.disconnect()
+                assertTrue(
+                    session.state.value.loadedThreadStatuses
+                        .isEmpty(),
+                )
                 session.state.value.servers
                     .find { it.profile.host == profile.host && it.profile.port == port }
                     ?.let { session.removeServer(it.id) }

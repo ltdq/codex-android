@@ -8,12 +8,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -27,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -52,9 +52,13 @@ import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
 import com.cy.codex.ui.component.CodexLogo
 import com.cy.codex.ui.component.NavigationLogo
+import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.styles.Navigation
 import com.cy.codex.ui.styles.NavigationMenuItem
+import com.cy.codex.ui.styles.NavigationPage
+import com.cy.codex.ui.styles.availableWidth
 import com.cy.codex.ui.styles.shellSurfaceTones
+import com.cy.codex.ui.styles.shellWindowInsets
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -66,7 +70,6 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Messages
@@ -76,6 +79,26 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class Destination { Chats, Settings }
 
+private sealed interface BodyPage {
+    data object Home : BodyPage
+
+    data class Chat(
+        val server: String?,
+        val thread: String,
+    ) : BodyPage
+
+    data class Settings(
+        val section: SettingsSection,
+    ) : BodyPage
+}
+
+private fun BodyPage.order() =
+    when (this) {
+        BodyPage.Home -> 0
+        is BodyPage.Chat -> 1
+        is BodyPage.Settings -> 2 + section.ordinal
+    }
+
 @Composable
 fun MainScreen(
     state: ClientState,
@@ -84,7 +107,7 @@ fun MainScreen(
 ) {
     var destination by rememberSaveable { mutableStateOf(Destination.Chats) }
     var section by rememberSaveable { mutableStateOf(SettingsSection.Connections) }
-    var compactMenu by rememberSaveable { mutableStateOf(state.selectedThreadId == null && state.projects.isNotEmpty()) }
+    var railPinned by rememberSaveable { mutableStateOf(false) }
     var dockedMenu by rememberSaveable { mutableStateOf(true) }
     var showOverview by rememberSaveable { mutableStateOf(false) }
     var sessionDialog by rememberSaveable { mutableStateOf(false) }
@@ -106,7 +129,6 @@ fun MainScreen(
         destination = Destination.Settings
         section = SettingsSection.Connections
         addServerRequested = true
-        compactMenu = false
     }
 
     fun openProjectPicker(projectOnly: Boolean) {
@@ -119,14 +141,12 @@ fun MainScreen(
             addingServerForSession = false
             destination = Destination.Chats
             sessionDialog = state.servers.isNotEmpty()
-            compactMenu = true
         }
     }
 
     fun openChat() {
         destination = Destination.Chats
         showOverview = false
-        compactMenu = false
     }
 
     val conversationActions =
@@ -146,12 +166,9 @@ fun MainScreen(
         modifier
             .fillMaxSize()
             .layerBackdrop(dialogBackdrop)
-            .background(shellSurfaceTones().background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding(),
+            .background(shellSurfaceTones().background),
     ) {
-        val compact = maxWidth < 720.dp
-        val menuVisible = if (compact) compactMenu else dockedMenu
+        val compact = shellWindowInsets.availableWidth(maxWidth) < 720.dp
 
         fun showMenu(target: Destination) {
             if (destination != target) {
@@ -159,7 +176,6 @@ fun MainScreen(
                 addServerRequested = false
             }
             destination = target
-            if (compact) compactMenu = true else dockedMenu = true
         }
 
         fun backToChats() {
@@ -167,12 +183,8 @@ fun MainScreen(
             showMenu(Destination.Chats)
         }
 
-        BackHandler(destination == Destination.Settings || (!compact && visibleThreadId != null) || (compact && !menuVisible)) {
-            when {
-                compact && !menuVisible -> compactMenu = true
-                destination == Destination.Settings -> showMenu(Destination.Chats)
-                else -> backToChats()
-            }
+        BackHandler(destination == Destination.Settings || visibleThreadId != null) {
+            if (destination == Destination.Settings) showMenu(Destination.Chats) else backToChats()
         }
 
         val menu: @Composable (Destination, () -> Unit) -> Unit = { target, dismiss ->
@@ -180,7 +192,6 @@ fun MainScreen(
                 Destination.Chats -> {
                     pageState.SaveableStateProvider("workspace-menu") {
                         Column(Modifier.fillMaxSize().testTag("workspace-menu")) {
-                            if (compact && compactMenu) notices()
                             ProjectThreadList(
                                 state = state,
                                 actions = actions,
@@ -217,18 +228,18 @@ fun MainScreen(
                         destination = Destination.Settings
                         section = selected
                         if (selected != SettingsSection.Connections) addingServerForSession = false
-                        compactMenu = false
                     }
                 }
             }
         }
         Navigation(
             singlePane = compact,
-            listVisible = menuVisible,
-            windowInsets = WindowInsets(0),
+            listVisible = dockedMenu,
+            railPinned = railPinned,
+            blurSystemBars = visibleThreadId == null,
             header = {
-                NavigationLogo(expanded = menuVisible) {
-                    if (compact) compactMenu = !compactMenu else dockedMenu = !dockedMenu
+                NavigationLogo(expanded = if (compact) railPinned else dockedMenu, pin = compact) {
+                    if (compact) railPinned = !railPinned else dockedMenu = !dockedMenu
                 }
             },
             topItems = {
@@ -242,24 +253,37 @@ fun MainScreen(
                 }
             },
             listCard = { menu(destination) {} },
-            previewCard = if (compact) null else { target, dismiss -> menu(target as Destination, dismiss) },
+            previewCard = { target, dismiss -> menu(target as Destination, dismiss) },
         ) {
-            Box(Modifier.fillMaxSize().testTag("shell-body")) {
-                if (visibleThreadId != null) {
-                    pageState.SaveableStateProvider("conversation") {
-                        Conversation(state, conversationActions, onBack = ::backToChats)
+            val body =
+                when {
+                    visibleThreadId != null -> BodyPage.Chat(state.activeServerId, visibleThreadId)
+                    destination == Destination.Settings -> BodyPage.Settings(section)
+                    else -> BodyPage.Home
+                }
+            NavigationPage(body, BodyPage::order, Modifier.fillMaxSize().testTag("shell-body")) { page ->
+                if (page is BodyPage.Chat) {
+                    // The outgoing chat keeps its last timeline until its exit transition finishes.
+                    var shown by remember { mutableStateOf(state) }
+                    if (state.selectedThreadId == page.thread && state.activeServerId == page.server) shown = state
+                    pageState.SaveableStateProvider("conversation/${page.server}/${page.thread}") {
+                        AgentConversations(shown, conversationActions, onBack = ::backToChats)
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        notices()
-                        if (destination == Destination.Settings) {
-                            pageState.SaveableStateProvider(section) {
+                        if (state.busy || state.connection == ConnectionStatus.CONNECTING || state.error != null ||
+                            (state.requiresLogin && state.connection == ConnectionStatus.CONNECTED) || state.approvals.isNotEmpty()
+                        ) {
+                            Column(Modifier.windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Top))) { notices() }
+                        }
+                        if (page is BodyPage.Settings) {
+                            pageState.SaveableStateProvider(page.section) {
                                 ConnectionScreen(
                                     state = state,
                                     actions = actions,
                                     modifier = Modifier.weight(1f),
-                                    section = section,
-                                    addServerRequested = addServerRequested,
+                                    section = page.section,
+                                    addServerRequested = page == body && addServerRequested,
                                     onAddServerHandled = { addServerRequested = false },
                                     onAddServerCancelled = ::returnToPicker,
                                     onServerSaved = ::returnToPicker,
@@ -267,7 +291,10 @@ fun MainScreen(
                                 )
                             }
                         } else {
-                            WorkspaceHome(state, Modifier.weight(1f)) {
+                            WorkspaceHome(
+                                state,
+                                Modifier.weight(1f).windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Vertical)),
+                            ) {
                                 openProjectPicker(projectOnly = state.projects.isEmpty() && state.servers.isNotEmpty())
                             }
                         }
@@ -287,8 +314,6 @@ fun MainScreen(
                 sessionDialog = false
                 if (createProjectOnly) {
                     destination = Destination.Chats
-                    compactMenu = true
-                    dockedMenu = true
                 } else {
                     openChat()
                 }
@@ -302,7 +327,7 @@ fun MainScreen(
         if (request == null) {
             LaunchedEffect(Unit) { showRequests = false }
         } else {
-            GlassDialog(show = true, onDismissRequest = { showRequests = false }, backdrop = dialogBackdrop) {
+            ShellDialog(show = true, onDismissRequest = { showRequests = false }, backdrop = dialogBackdrop) {
                 ApprovalPanel(state, actions, request)
             }
         }

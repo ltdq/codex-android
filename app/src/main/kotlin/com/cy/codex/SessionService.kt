@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.PendingApproval
 import kotlinx.coroutines.CoroutineScope
@@ -26,28 +27,27 @@ class SessionService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
-        val initial = app.session.state.value
-        var lastConnection = initial.connection to initial.profile.host
-        startForeground(SessionNotifications.CONNECTION_ID, app.notifications.connection(lastConnection.first, lastConnection.second))
+        var lastStatus = SessionStatus(app.session.state.value)
+        startForeground(SessionNotifications.CONNECTION_ID, lastStatus.notification())
         if (intent?.action == DISCONNECT) app.session.disconnect()
         observer?.cancel()
         observer =
             scope.launch {
                 app.session.state
-                    .map { SessionStatus(it.connection to it.profile.host, it.activeServerId, it.approvals) }
+                    .map(::SessionStatus)
                     .distinctUntilChanged()
                     .collect { status ->
                         app.notifications.syncRequests(status.serverId, status.approvals)
-                        if (status.connection.first == ConnectionStatus.DISCONNECTED ||
-                            status.connection.first == ConnectionStatus.VERIFYING_HOST
+                        if (status.connection == ConnectionStatus.DISCONNECTED ||
+                            status.connection == ConnectionStatus.VERIFYING_HOST
                         ) {
                             stopSelfResult(startId)
-                        } else if (lastConnection != status.connection) {
-                            lastConnection = status.connection
+                        } else if (lastStatus != status) {
+                            lastStatus = status
                             getSystemService(NotificationManager::class.java)
                                 .notify(
                                     SessionNotifications.CONNECTION_ID,
-                                    app.notifications.connection(lastConnection.first, lastConnection.second),
+                                    status.notification(),
                                 )
                         }
                     }
@@ -65,10 +65,18 @@ class SessionService : Service() {
     }
 
     private data class SessionStatus(
-        val connection: Pair<ConnectionStatus, String>,
+        val connection: ConnectionStatus,
+        val host: String,
+        val activity: AgentActivity,
         val serverId: String?,
         val approvals: List<PendingApproval>,
-    )
+    ) {
+        constructor(
+            state: ClientState,
+        ) : this(state.connection, state.profile.host, state.agentActivity(), state.activeServerId, state.approvals)
+    }
+
+    private fun SessionStatus.notification() = app.notifications.connection(connection, host, activity)
 
     companion object {
         private const val DISCONNECT = "com.cy.codex.DISCONNECT"

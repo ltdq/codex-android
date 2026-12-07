@@ -1,8 +1,24 @@
 package com.cy.codex.ui.component
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+
+/** Only the active editor reserves keyboard space, even when other panels contain text fields. */
+@Composable
+internal fun Modifier.focusedImePadding(): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return this.onFocusChanged { focused = it.hasFocus }.focusGroup().then(if (focused) Modifier.imePadding() else Modifier)
+}
 
 /** Masks each character without changing the text the app reads back. */
 internal object PasswordOutputTransform : OutputTransformation {

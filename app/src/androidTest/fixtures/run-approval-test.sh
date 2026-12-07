@@ -41,5 +41,5 @@ adb_for_test shell -T run-as com.cy.codex tee "$key_file" <"$fixture_dir/client"
 adb_for_test shell am instrument -w -e class com.cy.codex.ApprovalRoundTripTest \
     -e approvalFixturePort "$port" -e approvalFixtureUser "$fixture_user" \
     -e approvalFixtureFingerprint "$fingerprint" -e approvalFixtureCommand "$fixture_dir/codex" \
-    com.cy.codex.test/androidx.test.runner.AndroidJUnitRunner | tee "$fixture_dir/test-result"
+    com.cy.codex.test/com.cy.codex.FixtureTestRunner | tee "$fixture_dir/test-result"
 grep -Fq 'OK (1 test)' "$fixture_dir/test-result"

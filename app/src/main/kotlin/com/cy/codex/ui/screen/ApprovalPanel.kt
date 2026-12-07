@@ -27,6 +27,7 @@ import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.PendingApproval
 import com.cy.codex.ui.component.DialogAction
+import com.cy.codex.ui.component.focusedImePadding
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -46,7 +47,11 @@ internal fun ApprovalPanel(
     var details by remember(approval.id) { mutableStateOf(false) }
     val customAnswers = remember(approval.id) { mutableStateMapOf<String, Boolean>() }
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+        Modifier
+            .fillMaxWidth()
+            .focusedImePadding()
+            .heightIn(max = 560.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         val title =

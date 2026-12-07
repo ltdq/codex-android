@@ -1,8 +1,6 @@
 package com.cy.codex.state
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import com.cy.codex.protocol.array
@@ -21,13 +19,12 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Credentials are encrypted with a non-exportable Android Keystore key and excluded from backup. */
 internal class ConnectionStore(
-    context: Context,
+    private val context: Context,
 ) {
     private val preferences = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val directory = context.noBackupFilesDir
@@ -49,8 +46,19 @@ internal class ConnectionStore(
                         fingerprint = profile.string("fingerprint"),
                         codexCommand = profile.string("command"),
                     ),
+                    accountId = row.optional("accountId") ?: row.string("id"),
                 )
             }
+        val accounts =
+            if ("accounts" in catalog) {
+                catalog.array("accounts").map { value ->
+                    val row = value as JsonObject
+                    SshAccount(row.string("id"), row.string("label"), row.optional("legacyUsername"))
+                }
+            } else {
+                servers.map { SshAccount(it.id, it.name, it.profile.username) }
+            }
+        servers.forEach { stageLegacyPin(it.profile) }
         val projects =
             catalog.array("projects").map { value ->
                 val row = value as JsonObject
@@ -66,6 +74,9 @@ internal class ConnectionStore(
                     row.string("cwd"),
                     "",
                     row.string("serverId"),
+                    parentThreadId = row.optional("parentThreadId"),
+                    agentName = row.optional("agentName"),
+                    updatedAt = row.string("updatedAt").toLongOrNull() ?: 0,
                 )
             }
         val server = servers.find { it.id == catalog.string("activeServer") }
@@ -73,6 +84,7 @@ internal class ConnectionStore(
         val thread = catalog.optional("selectedThread")?.takeIf { project != null }
         return ClientState(
             servers = servers,
+            sshAccounts = accounts,
             projects = projects,
             threads = threads,
             activeServerId = server?.id,
@@ -91,19 +103,31 @@ internal class ConnectionStore(
                 state.selectedProjectId?.let { put("selectedProject", it) }
                 state.selectedThreadId?.let { put("selectedThread", it) }
                 put(
+                    "accounts",
+                    JsonArray(
+                        state.sshAccounts.map { account ->
+                            buildJsonObject {
+                                put("id", account.id)
+                                put("label", account.label)
+                                account.legacyUsername?.let { put("legacyUsername", it) }
+                            }
+                        },
+                    ),
+                )
+                put(
                     "servers",
                     JsonArray(
                         state.servers.map { server ->
                             buildJsonObject {
                                 put("id", server.id)
                                 put("name", server.name)
+                                put("accountId", server.accountId)
                                 put(
                                     "profile",
                                     buildJsonObject {
                                         put("host", server.profile.host)
                                         put("port", server.profile.port)
                                         put("username", server.profile.username)
-                                        put("fingerprint", server.profile.fingerprint)
                                         put("command", server.profile.codexCommand)
                                     },
                                 )
@@ -134,6 +158,9 @@ internal class ConnectionStore(
                                 put("title", thread.title)
                                 put("preview", thread.preview)
                                 put("cwd", thread.cwd)
+                                thread.parentThreadId?.let { put("parentThreadId", it) }
+                                thread.agentName?.let { put("agentName", it) }
+                                put("updatedAt", thread.updatedAt)
                             }
                         },
                     ),
@@ -185,56 +212,64 @@ internal class ConnectionStore(
             }
         val legacyCredentials = File(directory, "ssh-credentials")
         if (legacyCredentials.exists()) check(legacyCredentials.renameTo(credentialsFile(server.id)))
-        saveCatalog(ClientState(servers = listOf(server), projects = projects))
+        stageLegacyPin(profile)
+        saveCatalog(
+            ClientState(servers = listOf(server), projects = projects, sshAccounts = listOf(SshAccount(server.id, host, profile.username))),
+        )
         preferences.edit {
             listOf("host", "port", "username", "fingerprint", "command", "cwd", "thread")
                 .forEach(::remove)
         }
     }
 
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey("codex.ssh", null) as? SecretKey)?.let { return it }
-        return KeyGenerator
-            .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            .apply {
-                init(
-                    KeyGenParameterSpec
-                        .Builder("codex.ssh", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .build(),
-                )
-            }.generateKey()
+    private fun stageLegacyPin(profile: SshProfile) {
+        val address = hostKey(profile)
+        if (profile.fingerprint.isNotEmpty() && !preferences.contains("pin/$address") && !preferences.contains("known-host/$address")) {
+            preferences.edit { putString("known-host/$address", profile.fingerprint) }
+        }
     }
 
-    private fun credentialsFile(serverId: String) = File(directory, "ssh-credentials-$serverId")
+    fun knownHost(profile: SshProfile): String {
+        val address = hostKey(profile)
+        val encoded = preferences.getString("pin/$address", null)
+        if (encoded == null) {
+            val legacy = preferences.getString("known-host/$address", null) ?: return ""
+            trustHost(profile, legacy)
+            return legacy
+        }
+        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, hostKeyEncryptionKey(false), GCMParameterSpec(128, bytes, 0, 12))
+        cipher.updateAAD(address.encodeToByteArray())
+        return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
+    }
 
-    fun saveCredentials(
-        serverId: String,
-        credentials: SshCredentials,
+    fun trustHost(
+        profile: SshProfile,
+        fingerprint: String,
     ) {
-        val plaintext =
-            buildJsonObject {
-                put("password", credentials.password)
-                put("key", credentials.privateKey?.let { Base64.encodeToString(it, Base64.NO_WRAP) }.orEmpty())
-                put("passphrase", credentials.passphrase)
-            }.toString().toByteArray()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val bytes =
-            try {
-                cipher.doFinal(plaintext)
-            } finally {
-                plaintext.fill(0)
-            }
-        val target = credentialsFile(serverId)
-        val temporary = File(directory, "${target.name}.tmp")
-        temporary.writeBytes(cipher.iv + bytes)
-        check(temporary.renameTo(target))
+        val address = hostKey(profile)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, hostKeyEncryptionKey(true))
+        cipher.updateAAD(address.encodeToByteArray())
+        val encoded = Base64.encodeToString(cipher.iv + cipher.doFinal(fingerprint.encodeToByteArray()), Base64.NO_WRAP)
+        preferences.edit {
+            putString("pin/$address", encoded)
+            remove("known-host/$address")
+        }
     }
 
-    fun removeCredentials(serverId: String) {
-        credentialsFile(serverId).delete()
+    private fun hostKeyEncryptionKey(create: Boolean) = hardwareAesKey(context, "codex.known-hosts", create, requireBiometric = false)
+
+    private fun hostKey(profile: SshProfile) = "${profile.host.removeSurrounding("[", "]").trimEnd('.').lowercase()}/${profile.port}"
+
+    private fun credentialsFile(accountId: String) = File(directory, "ssh-credentials-$accountId")
+
+    fun removeLegacyCredentials(id: String) {
+        credentialsFile(id).delete()
+    }
+
+    fun removeDrafts(serverId: String) {
         preferences.edit {
             preferences.all.keys
                 .filter { it.startsWith("draft/$serverId/") }
@@ -242,13 +277,21 @@ internal class ConnectionStore(
         }
     }
 
-    fun credentials(serverId: String): SshCredentials? {
+    fun legacyCredentials(serverId: String): SshCredentials? {
         val file = credentialsFile(serverId)
         if (!file.exists()) return null
         val bytes = file.readBytes()
         val cipher =
             Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+                init(
+                    Cipher.DECRYPT_MODE,
+                    KeyStore
+                        .getInstance("AndroidKeyStore")
+                        .apply {
+                            load(null)
+                        }.getKey("codex.ssh", null) as SecretKey,
+                    GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
+                )
             }
         val plaintext = cipher.doFinal(bytes.copyOfRange(12, bytes.size))
         val value =

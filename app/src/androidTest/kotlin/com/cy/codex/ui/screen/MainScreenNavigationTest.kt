@@ -2,11 +2,14 @@ package com.cy.codex.ui.screen
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -16,8 +19,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cy.codex.CodexApplication
@@ -32,6 +39,7 @@ import com.cy.codex.state.RemoteServer
 import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.ForegroundComposeHost
 import com.cy.codex.ui.theme.CodexTheme
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -49,7 +57,7 @@ class MainScreenNavigationTest {
     val host = ForegroundComposeHost()
 
     @Test
-    fun wideWindowKeepsSettingsMenuBesideSelectedPageAndReclaimsSpaceOnCollapse() {
+    fun wideWindowCentersTheSameBodyWidthAndOverlaysTheCollapsedMenu() {
         mount(DpSize(1000.dp, 720.dp))
         compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
         railButton(R.string.nav_settings).performClick()
@@ -70,7 +78,12 @@ class MainScreenNavigationTest {
         compose.onNodeWithTag("settings-menu").assertDoesNotExist()
         text(R.string.server_add).assertIsDisplayed()
         val after = body.fetchSemanticsNode().boundsInRoot
-        assertTrue("Body did not gain menu space: $before -> $after", after.width >= before.width + menu.width - 1f)
+        assertEquals(before.width, after.width, 1f)
+        assertTrue("Body did not move toward the center: $before -> $after", after.left < before.left)
+        railButton(R.string.nav_settings).performClick()
+        val preview = compose.onNodeWithTag("navigation_preview_surface").fetchSemanticsNode().boundsInRoot
+        assertTrue("Preview $preview should overlap the body $after", preview.right > after.left)
+        assertEquals(after, body.fetchSemanticsNode().boundsInRoot)
     }
 
     @Test
@@ -86,21 +99,79 @@ class MainScreenNavigationTest {
         compose.onNodeWithText("build.example.test").assertIsDisplayed()
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
-    fun compactWindowClosesSecondaryMenuOnSelectionAndKeepsPrimaryNavigation() {
+    fun keyboardRaisesTheFocusedComposerAndKeepsBothSidebarsInPlace() {
+        val statusBar = Insets.of(0, 64, 0, 0)
+        val navigationBar = Insets.of(0, 0, 0, 48)
+        var keyboardHeight by mutableIntStateOf(0)
+        val state = ClientState(selectedThreadId = "main", activeServerId = "server", connection = ConnectionStatus.CONNECTED)
+        mount(DpSize(1000.dp, 720.dp)) { actions ->
+            val ime = WindowInsetsCompat.Type.ime()
+            val insets =
+                WindowInsetsCompat
+                    .Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), statusBar)
+                    .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars(), statusBar)
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), navigationBar)
+                    .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars(), navigationBar)
+                    .setInsets(ime, Insets.of(0, 0, 0, keyboardHeight))
+                    .setVisible(ime, keyboardHeight > 0)
+                    .build()
+            DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
+                InterceptPlatformTextInput(interceptor = { _, _ -> awaitCancellation() }) {
+                    MainScreen(state, actions)
+                }
+            }
+        }
+        val rail = railButton(R.string.nav_settings)
+        val list = compose.onNodeWithTag("navigation_docked_surface")
+        val editor = compose.onNodeWithContentDescription(instrumentation.targetContext.getString(R.string.conversation_draft))
+        val railBounds = rail.fetchSemanticsNode().boundsInRoot
+        val listBounds = list.fetchSemanticsNode().boundsInRoot
+        val editorBounds = editor.fetchSemanticsNode().boundsInRoot
+        val bottomBlur = compose.onNodeWithTag("edge-blur-bottom")
+        val blurBounds = bottomBlur.fetchSemanticsNode().boundsInRoot
+        val body = compose.onNodeWithTag("shell-body").fetchSemanticsNode().boundsInRoot
+        assertTrue("Page must extend under the status bar", listBounds.top - body.top >= statusBar.top)
+        assertTrue("Page must extend under the navigation bar", body.bottom - listBounds.bottom >= navigationBar.bottom)
+        editor.performClick()
+        compose.runOnIdle { keyboardHeight = 180 }
+        compose.waitUntil(5_000) { editor.fetchSemanticsNode().boundsInRoot.bottom < editorBounds.bottom - 1f }
+        assertEquals(railBounds, rail.fetchSemanticsNode().boundsInRoot)
+        assertEquals(listBounds, list.fetchSemanticsNode().boundsInRoot)
+        assertEquals(blurBounds, bottomBlur.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun compactMenuFloatsOverTheBodyAndPinControlsRetraction() {
         mount(DpSize(360.dp, 700.dp))
+        val body = compose.onNodeWithTag("shell-body")
+        val initial = body.fetchSemanticsNode().boundsInRoot
         railButton(R.string.nav_settings).performClick()
+        val menu = compose.onNodeWithTag("settings-menu").fetchSemanticsNode().boundsInRoot
+        assertTrue(initial.contains(menu.center))
+        val rail = railButton(R.string.nav_settings).fetchSemanticsNode().boundsInRoot
+        assertTrue(initial.contains(rail.center))
+        assertEquals(initial, body.fetchSemanticsNode().boundsInRoot)
+        compose.mainClock.advanceTimeBy(5_000)
         compose.onNodeWithTag("settings-menu").assertIsDisplayed()
+        railButton(R.string.nav_settings).performClick()
+        compose.onNodeWithTag("settings-menu").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(5_000)
+        railButton(R.string.nav_settings).assertDoesNotExist()
+        body.performTouchInput { swipeRight() }
+        railButton(R.string.nav_pin).performClick()
+        compose.mainClock.advanceTimeBy(5_000)
+        railButton(R.string.nav_settings).performClick()
         compose.onNodeWithTag("settings-System").performClick()
         compose.onNodeWithTag("settings-menu").assertDoesNotExist()
         text(R.string.notification_settings).assertIsDisplayed()
-        text(R.string.network_settings).assertIsDisplayed()
-        railButton(R.string.nav_settings).assertIsDisplayed()
-        railButton(R.string.nav_threads).assertIsDisplayed()
-        railButton(R.string.nav_expand_sessions).performClick()
-        compose.onNodeWithTag("settings-System").assertIsDisplayed()
-        compose.onNodeWithTag("settings-Connections").performClick()
-        text(R.string.server_add).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(5_000)
+        railButton(R.string.nav_unpin).performClick()
+        compose.mainClock.advanceTimeBy(5_000)
+        railButton(R.string.nav_settings).assertDoesNotExist()
+        assertEquals(initial, body.fetchSemanticsNode().boundsInRoot)
     }
 
     @Test

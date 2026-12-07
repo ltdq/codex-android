@@ -4,11 +4,11 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.SystemClock
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cy.codex.remote.SshProfile
 import com.cy.codex.state.ConnectionStatus
+import com.cy.codex.ui.startForegroundActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,33 +37,31 @@ class SessionServiceTest {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 20000
             val profile = SshProfile("127.0.0.1", server.localPort, "background-test")
+            val activity = startForegroundActivity(MainActivity::class.java)
             try {
-                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    lateinit var activity: MainActivity
-                    scenario.onActivity { activity = it }
-                    activity.runOnUiThread { app.session.connect(profile, "/", "fixture", null, "") }
-                    server.accept().use { peer ->
-                        await { notification() != null }
-                        activity.runOnUiThread { activity.finish() }
-                        await { activity.isDestroyed }
-                        // The fixture holds SSH key exchange open while the activity is destroyed.
-                        assertEquals(ConnectionStatus.CONNECTING, app.session.state.value.connection)
-                        val sessionNotice = requireNotNull(notification())
-                        assertTrue(sessionNotice.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
-                        sessionNotice.actions
-                            .single()
-                            .actionIntent
-                            .send()
-                        await { app.session.state.value.connection == ConnectionStatus.DISCONNECTED && notification() == null }
-                        peer.soTimeout = 5000
-                        peer.getInputStream().readBytes()
-                    }
+                activity.runOnUiThread { app.session.connect(profile, "/", "fixture", null, "") }
+                server.accept().use { peer ->
+                    await { notification() != null }
+                    activity.runOnUiThread { activity.finish() }
+                    await { activity.isDestroyed }
+                    // The fixture holds SSH key exchange open while the activity is destroyed.
+                    assertEquals(ConnectionStatus.CONNECTING, app.session.state.value.connection)
+                    val sessionNotice = requireNotNull(notification())
+                    assertTrue(sessionNotice.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
+                    sessionNotice.actions
+                        .single()
+                        .actionIntent
+                        .send()
+                    await { app.session.state.value.connection == ConnectionStatus.DISCONNECTED && notification() == null }
+                    peer.soTimeout = 5000
+                    peer.getInputStream().readBytes()
                 }
             } finally {
                 instrumentation.runOnMainSync {
+                    activity.finish()
                     app.session.disconnect()
                     app.session.state.value.servers
-                        .find { it.profile == profile }
+                        .find { it.profile.host == profile.host && it.profile.port == profile.port }
                         ?.let { app.session.removeServer(it.id) }
                 }
             }

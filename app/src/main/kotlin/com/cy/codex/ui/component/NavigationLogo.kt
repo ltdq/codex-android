@@ -36,7 +36,9 @@ import com.cy.codex.ui.styles.LocalNavigationLogoBounds
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.icon.symbol.Sidebar
+import top.yukonga.miuix.kmp.icon.symbol.Unpin
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import kotlin.time.Duration.Companion.milliseconds
@@ -65,11 +67,17 @@ internal const val NAVIGATION_LOGO_SIDEBAR_TAG = "navigation_logo_sidebar"
 @Composable
 internal fun NavigationLogo(
     expanded: Boolean,
+    pin: Boolean = false,
     onClick: () -> Unit,
 ) {
     val label =
         stringResource(
-            if (expanded) R.string.nav_collapse_sessions else R.string.nav_expand_sessions,
+            when {
+                pin && expanded -> R.string.nav_unpin
+                pin -> R.string.nav_pin
+                expanded -> R.string.nav_collapse_sessions
+                else -> R.string.nav_expand_sessions
+            },
         )
     val reportBounds = LocalNavigationLogoBounds.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -86,7 +94,7 @@ internal fun NavigationLogo(
     LaunchedEffect(hovered) {
         if (!hovered) holdActive = false
     }
-    val showSidebar = hovered || holdActive
+    val showSidebar = pin || hovered || holdActive
     Box(
         modifier =
             Modifier
@@ -132,7 +140,14 @@ internal fun NavigationLogo(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                            painter =
+                                rememberSymbolPainter(
+                                    when {
+                                        pin && expanded -> MiuixIcons.Symbol.Unpin
+                                        pin -> MiuixIcons.Symbol.Pin
+                                        else -> MiuixIcons.Symbol.Sidebar
+                                    },
+                                ),
                             contentDescription = null,
                             modifier = Modifier.size(LogoSidebarIconSize),
                         )

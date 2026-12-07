@@ -120,6 +120,7 @@ internal fun rememberNavigationSecondaryMenuState(previewEnabled: Boolean): Navi
 internal fun Modifier.navigationOutsidePress(
     preview: NavigationSecondaryMenuState,
     labels: NavigationHoverState,
+    headerBounds: () -> Rect,
 ): Modifier {
     var origin by remember { mutableStateOf(Offset.Zero) }
     return onGloballyPositioned { origin = it.positionInWindow() }.pointerInput(preview, labels) {
@@ -129,7 +130,7 @@ internal fun Modifier.navigationOutsidePress(
                 val point = origin + event.changes.first().position
                 labels.longPressed?.let { if (!it.tile.contains(point)) labels.longPressed = null }
                 if (event.type == PointerEventType.Press) {
-                    if (preview.visible.targetState && !preview.menuBounds.contains(point) &&
+                    if (preview.visible.targetState && !preview.menuBounds.contains(point) && !headerBounds().contains(point) &&
                         preview.anchor?.tile?.contains(point) != true
                     ) {
                         preview.dismiss()
@@ -146,6 +147,7 @@ internal fun NavigationSecondaryMenuOptionTrigger(
     itemKey: Any,
     enabled: Boolean,
     onActivate: () -> Unit,
+    tapOnly: Boolean,
     content: @Composable (onClick: () -> Unit) -> Unit,
 ) {
     val anchor = remember(itemKey) { NavigationIconAnchor(itemKey) }
@@ -153,19 +155,25 @@ internal fun NavigationSecondaryMenuOptionTrigger(
     val triggerModifier =
         Modifier
             .onGloballyPositioned { anchor.tile = it.boundsInWindow() }
-            .hoverable(state.triggerHoverSource, enabled = enabled)
-            .pointerInput(state, enabled) {
+            .hoverable(state.triggerHoverSource, enabled = enabled && !tapOnly)
+            .pointerInput(state, enabled, tapOnly) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val mouse = event.changes.first().type == PointerType.Mouse
                         if (event.type == PointerEventType.Press) lastMousePress = mouse
-                        if (enabled && mouse && event.type == PointerEventType.Enter) state.show(anchor, hover = true)
+                        if (enabled && !tapOnly && mouse && event.type == PointerEventType.Enter) state.show(anchor, hover = true)
                         if (mouse && event.type == PointerEventType.Exit) lastMousePress = false
                     }
                 }
             }
-    val showPreview = { state.show(anchor, hover = lastMousePress) }
+    val showPreview = {
+        if (tapOnly && state.visible.targetState && state.anchor === anchor) {
+            state.dismiss()
+        } else {
+            state.show(anchor, hover = !tapOnly && lastMousePress)
+        }
+    }
     CompositionLocalProvider(LocalNavigationIconAnchor provides anchor) {
         Box(triggerModifier) {
             content(if (enabled) showPreview else onActivate)

@@ -1,4 +1,8 @@
 <resources>
+    <string name="agent_conversations">代理会话</string>
+    <string name="agent_main">Main · 主代理</string>
+    <string name="agent_return_main">返回主代理</string>
+    <string name="agent_empty">子代理还没有会话记录</string>
     <string name="conversation_rename">重命名聊天</string>
     <string name="conversation_archive">归档聊天</string>
     <string name="conversation_archive_prompt">归档后，“%1$s”将从项目的聊天列表中移除。</string>

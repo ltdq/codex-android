@@ -3,20 +3,32 @@ package com.cy.codex.ui.styles
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.blur.ProgressiveBlur
+import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.EdgeStroke
 import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassMaterial
+import top.yukonga.miuix.kmp.material.GlassMaterials
 import top.yukonga.miuix.kmp.material.GlassShadow
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
@@ -35,9 +47,9 @@ internal object GlassCardDefaults {
     @Composable
     fun style(
         backdrop: Backdrop? = null,
-        containerColor: Color = MiuixTheme.colorScheme.surfaceContainer,
-        material: GlassMaterial? = GlassNavigationRailDefaults.material(),
-        stroke: EdgeStroke? = GlassNavigationRailDefaults.stroke(),
+        containerColor: Color = shellSurfaceTones().card,
+        material: GlassMaterial? = GlassMaterials.puredThinGlass(MiuixTheme.colorScheme.background.luminance() < 0.5f),
+        stroke: EdgeStroke? = GlassEdgeStrokes.forTheme(MiuixTheme.colorScheme.background.luminance() < 0.5f),
         shadow: GlassShadow? = GlassShadows.Float,
     ): GlassCardStyle =
         remember(backdrop, containerColor, material, stroke, shadow) {
@@ -104,4 +116,33 @@ internal fun GlassCard(
             ),
         content = content,
     )
+}
+
+@Composable
+internal fun BoxScope.ScreenEdgeBlur(
+    backdrop: Backdrop,
+    height: Dp = 40.dp,
+) {
+    val band = Modifier.fillMaxWidth().height(height)
+    Spacer(band.align(Alignment.TopCenter).testTag("edge-blur-top").shellEdgeBlur(backdrop, ProgressiveBlur.Top))
+    Spacer(band.align(Alignment.BottomCenter).testTag("edge-blur-bottom").shellEdgeBlur(backdrop, ProgressiveBlur.Bottom))
+}
+
+@Composable
+private fun Modifier.shellEdgeBlur(
+    backdrop: Backdrop,
+    gradient: ProgressiveBlur,
+): Modifier {
+    val surface = MiuixTheme.colorScheme.surface
+    val scrim =
+        remember(surface, gradient) {
+            val colors = listOf(0.56f, 0.48f, 0.34f, 0.16f, 0f).map { surface.copy(alpha = it) }
+            Brush.verticalGradient(if (gradient == ProgressiveBlur.Top) colors else colors.asReversed())
+        }
+    return progressiveTextureBlur(
+        backdrop = backdrop,
+        shape = RectangleShape,
+        blurRadius = GlassTopAppBarDefaults.ProgressiveBlurRadius.value,
+        gradient = gradient.copy(curve = 0.6f),
+    ).background(scrim)
 }

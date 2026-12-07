@@ -8,12 +8,26 @@ data class HostChallenge(
     val host: String,
     val fingerprint: String,
     val changed: Boolean,
+    val previousFingerprint: String = "",
+)
+
+data class SshAccount(
+    val id: String,
+    val label: String,
+    val legacyUsername: String? = null,
+)
+
+data class SshAccountDetails(
+    val username: String,
+    val usesKey: Boolean,
+    val hosts: List<Pair<String, String>>,
 )
 
 data class RemoteServer(
     val id: String,
     val name: String,
     val profile: SshProfile,
+    val accountId: String = id,
 )
 
 data class ProjectWorkspace(
@@ -30,7 +44,28 @@ data class ThreadSummary(
     val cwd: String,
     val status: String,
     val serverId: String = "",
+    val parentThreadId: String? = null,
+    val agentName: String? = null,
+    val updatedAt: Long = 0,
 )
+
+data class AgentHistoryPage(
+    val items: List<ConversationItem>,
+    val olderCursor: String?,
+)
+
+internal fun ClientState.descendantsOf(rootId: String): List<ThreadSummary> {
+    val children = threads.filter { it.serverId == activeServerId && it.parentThreadId != null }.groupBy { it.parentThreadId }
+    val descendants = mutableListOf<ThreadSummary>()
+    val parents = ArrayDeque(listOf(rootId))
+    while (parents.isNotEmpty()) {
+        children[parents.removeFirst()].orEmpty().forEach { thread ->
+            descendants += thread
+            parents += thread.id
+        }
+    }
+    return descendants.sortedWith(compareByDescending<ThreadSummary> { it.updatedAt }.thenBy { it.id })
+}
 
 data class ModelOption(
     val id: String,
@@ -85,6 +120,7 @@ data class DeviceLogin(
 )
 
 data class ClientState(
+    val sshAccounts: List<SshAccount> = emptyList(),
     val servers: List<RemoteServer> = emptyList(),
     val projects: List<ProjectWorkspace> = emptyList(),
     val serverSaveRevision: Int = 0,
@@ -100,6 +136,7 @@ data class ClientState(
     val requiresLogin: Boolean = false,
     val loginChallenge: DeviceLogin? = null,
     val threads: List<ThreadSummary> = emptyList(),
+    val loadedThreadStatuses: Map<String, String> = emptyMap(),
     val selectedThreadId: String? = null,
     val items: List<ConversationItem> = emptyList(),
     val models: List<ModelOption> = emptyList(),
@@ -122,7 +159,21 @@ interface ClientActions {
         password: String,
         privateKey: ByteArray?,
         passphrase: String,
+        accountId: String? = null,
+        accountLabel: String? = null,
     )
+
+    suspend fun createSshAccount(
+        label: String,
+        username: String,
+        password: String,
+        privateKey: ByteArray?,
+        passphrase: String,
+    )
+
+    suspend fun viewSshAccount(id: String): SshAccountDetails
+
+    suspend fun removeSshAccount(id: String)
 
     fun connectServer(id: String)
 
@@ -169,6 +220,11 @@ interface ClientActions {
     fun loadOlder()
 
     fun selectThread(id: String)
+
+    suspend fun readAgentHistory(
+        id: String,
+        cursor: String? = null,
+    ): AgentHistoryPage
 
     fun renameThread(name: String)
 

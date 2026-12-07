@@ -48,6 +48,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 
 @RunWith(AndroidJUnit4::class)
 class ConversationTimelineTest {
@@ -85,7 +86,7 @@ class ConversationTimelineTest {
         awaitText("stream row 29", substring = true)
         assertAtReadingEdge(31)
         val timeline = compose.onNodeWithTag("conversation-timeline")
-        repeat(3) { timeline.performTouchInput { swipeDown() } }
+        repeat(3) { timeline.performTouchInput { swipeDown(startY = height * 0.30f, endY = height * 0.70f) } }
         compose.waitForIdle()
         val viewport = bounds("conversation-timeline")
         val anchor =
@@ -266,10 +267,19 @@ class ConversationTimelineTest {
         val viewport = bounds("conversation-timeline")
         val row = compose.onNodeWithTag("conversation-entry/$index").fetchSemanticsNode()
         val bottom = row.positionInRoot.y + row.size.height
-        val composer = bounds("conversation-composer-area").top
-        Log.i("TimelineTest", "item $index bottom=$bottom viewport=${viewport.bottom} composer=$composer")
-        assertEquals(viewport.bottom, bottom, 1f)
-        assertTrue(viewport.bottom < composer)
+        val composer = bounds("conversation-composer-area")
+        val header = bounds("conversation-header")
+        val topBlur = bounds("edge-blur-top")
+        val bottomBlur = bounds("edge-blur-bottom")
+        assertEquals(viewport.top, topBlur.top, 1f)
+        assertEquals(viewport.bottom, bottomBlur.bottom, 1f)
+        assertEquals(topBlur.height, bottomBlur.height, 1f)
+        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.roundToPx() }
+        assertEquals(minOf(header.bottom + overhang, viewport.center.y), topBlur.bottom, 2f)
+        assertTrue(topBlur.overlaps(header) && bottomBlur.overlaps(composer))
+        assertTrue(viewport.overlaps(header) && viewport.overlaps(composer))
+        val gap = with(compose.density) { 8.dp.roundToPx() }
+        assertEquals(composer.top - gap, bottom, 2f)
         return row.boundsInRoot
     }
 }

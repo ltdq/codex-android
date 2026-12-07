@@ -1,8 +1,5 @@
 package com.cy.codex.ui.styles
 
-import android.os.ParcelFileDescriptor
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,12 +31,9 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
+import com.cy.codex.ui.ForegroundComposeHost
 import com.cy.codex.ui.component.NavigationLogo
 import com.cy.codex.ui.theme.CodexTheme
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -51,12 +45,9 @@ import kotlin.math.abs
 class NavigationAnimationTest {
     @get:Rule
     val compose = createEmptyComposeRule()
-    private var host: ComponentActivity? = null
 
-    @After
-    fun closeHost() {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { host?.finish() }
-    }
+    @get:Rule
+    val host = ForegroundComposeHost()
 
     @Test
     fun logoCanReverseTheDockTwiceWithoutJumpingToEitherEnd() {
@@ -395,74 +386,56 @@ class NavigationAnimationTest {
     }
 
     private fun mountNavigation() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val command = "am start -W -n ${instrumentation.targetContext.packageName}/${ComponentActivity::class.java.name}"
-        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use {
-            val output = it.readText()
-            assertTrue(output, "Status: ok" in output)
-        }
-        compose.waitUntil(timeoutMillis = 10_000) {
-            instrumentation.runOnMainSync {
-                host =
-                    ActivityLifecycleMonitorRegistry
-                        .getInstance()
-                        .getActivitiesInStage(Stage.RESUMED)
-                        .firstOrNull { it.javaClass == ComponentActivity::class.java } as? ComponentActivity
-            }
-            host != null
-        }
-        instrumentation.runOnMainSync {
-            requireNotNull(host).setContent {
-                CodexTheme(dynamicColor = false) {
-                    var expanded by remember { mutableStateOf(true) }
-                    var selected by remember { mutableStateOf(CHAT_PAGE) }
-                    val listState = rememberSaveableStateHolder()
-                    val renderList: @Composable (String, () -> Unit) -> Unit = { page, onListAction ->
-                        listState.SaveableStateProvider("list") {
-                            Box(Modifier.fillMaxSize().testTag(CONTENT).clickable(onClick = onListAction)) {
-                                Box(Modifier.fillMaxSize().testTag(page))
-                                Box(
-                                    Modifier
-                                        .align(Alignment.TopCenter)
-                                        .offset(y = 24.dp)
-                                        .size(24.dp)
-                                        .testTag(CONTENT_MARKER),
-                                )
-                            }
+        host.setContent {
+            CodexTheme(dynamicColor = false) {
+                var expanded by remember { mutableStateOf(true) }
+                var selected by remember { mutableStateOf(CHAT_PAGE) }
+                val listState = rememberSaveableStateHolder()
+                val renderList: @Composable (String, () -> Unit) -> Unit = { page, onListAction ->
+                    listState.SaveableStateProvider("list") {
+                        Box(Modifier.fillMaxSize().testTag(CONTENT).clickable(onClick = onListAction)) {
+                            Box(Modifier.fillMaxSize().testTag(page))
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(y = 24.dp)
+                                    .size(24.dp)
+                                    .testTag(CONTENT_MARKER),
+                            )
                         }
                     }
-                    Navigation(
-                        modifier = Modifier.testTag(SHELL),
-                        layout = NavigationLayout(listWidth = 164.dp, minContentWidth = 24.dp),
-                        windowInsets = WindowInsets(0),
-                        listVisible = expanded,
-                        header = {
-                            Box(Modifier.testTag(LOGO)) {
-                                NavigationLogo(expanded, onClick = { expanded = !expanded })
-                            }
-                        },
-                        topItems = {
-                            item(
-                                key = CHAT_PAGE,
-                                selected = selected == CHAT_PAGE,
-                                onClick = { selected = CHAT_PAGE },
-                                modifier = Modifier.testTag(CHAT_TILE),
-                                contentDescription = CHAT_LABEL,
-                            ) { Box(Modifier.fillMaxSize()) }
-                        },
-                        bottomItems = {
-                            item(
-                                key = SETTINGS_PAGE,
-                                selected = selected == SETTINGS_PAGE,
-                                onClick = { selected = SETTINGS_PAGE },
-                                modifier = Modifier.testTag(SETTINGS_TILE),
-                                contentDescription = SETTINGS_LABEL,
-                            ) { Box(Modifier.fillMaxSize()) }
-                        },
-                        listCard = { renderList(selected) {} },
-                        previewCard = { key, dismiss -> renderList(key as String, dismiss) },
-                    )
                 }
+                Navigation(
+                    modifier = Modifier.testTag(SHELL),
+                    layout = NavigationLayout(listWidth = 164.dp, minContentWidth = 24.dp),
+                    windowInsets = WindowInsets(0),
+                    listVisible = expanded,
+                    header = {
+                        Box(Modifier.testTag(LOGO)) {
+                            NavigationLogo(expanded, onClick = { expanded = !expanded })
+                        }
+                    },
+                    topItems = {
+                        item(
+                            key = CHAT_PAGE,
+                            selected = selected == CHAT_PAGE,
+                            onClick = { selected = CHAT_PAGE },
+                            modifier = Modifier.testTag(CHAT_TILE),
+                            contentDescription = CHAT_LABEL,
+                        ) { Box(Modifier.fillMaxSize()) }
+                    },
+                    bottomItems = {
+                        item(
+                            key = SETTINGS_PAGE,
+                            selected = selected == SETTINGS_PAGE,
+                            onClick = { selected = SETTINGS_PAGE },
+                            modifier = Modifier.testTag(SETTINGS_TILE),
+                            contentDescription = SETTINGS_LABEL,
+                        ) { Box(Modifier.fillMaxSize()) }
+                    },
+                    listCard = { renderList(selected) {} },
+                    previewCard = { key, dismiss -> renderList(key as String, dismiss) },
+                )
             }
         }
         compose.waitForIdle()

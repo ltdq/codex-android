@@ -12,6 +12,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.InputQuestion
 import com.cy.codex.state.PendingApproval
+import com.cy.codex.state.ThreadSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -21,6 +22,41 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SessionNotificationsTest {
+    @Test
+    fun connectionSummaryCountsEachAgentOnceOnTheConnectedServer() {
+        fun thread(
+            id: String,
+            status: String,
+            server: String = "here",
+        ) = ThreadSummary(id, "", "", "", status, server)
+        val request = PendingApproval("1", "pending", "", "", "")
+        val state =
+            ClientState(
+                activeServerId = "here",
+                selectedThreadId = "main",
+                activeTurnId = "turn",
+                loadedThreadStatuses =
+                    mapOf(
+                        "main" to "active",
+                        "worker" to "active",
+                        "pending" to "active",
+                        "question" to "waitingOnUserInput",
+                        "outside-list" to "active",
+                    ),
+                threads =
+                    listOf(
+                        thread("main", "active"),
+                        thread("worker", "active"),
+                        thread("pending", "active"),
+                        thread("question", "waitingOnUserInput"),
+                        thread("idle", "idle"),
+                        thread("elsewhere", "active", "other"),
+                    ),
+                approvals = listOf(request, request.copy(id = "2")),
+            )
+        assertEquals(AgentActivity(3, 2), state.agentActivity())
+    }
+
     @Test
     fun concurrentRequestsHavePrivateAlertsWithSeparateDestinationsAndLifetimes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

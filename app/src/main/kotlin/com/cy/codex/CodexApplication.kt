@@ -3,12 +3,17 @@ package com.cy.codex
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import com.cy.codex.state.AccountAuthentication
+import com.cy.codex.state.AccountVault
 import com.cy.codex.state.CodexSession
+import com.cy.codex.state.SshAccountVault
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 
-class CodexApplication : Application() {
+open class CodexApplication : Application() {
+    internal val accountAuthentication = AccountAuthentication()
+    internal open val sshAccountVault: AccountVault by lazy { SshAccountVault(this, accountAuthentication) }
     val session by lazy { CodexSession(this) }
     internal val localNetworkPermission by lazy { LocalNetworkPermission(this) }
     internal val notifications by lazy { SessionNotifications(this) }

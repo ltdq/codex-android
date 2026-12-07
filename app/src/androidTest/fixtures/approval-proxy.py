@@ -6,6 +6,9 @@ import json
 import struct
 import sys
 
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli fixture")
+    sys.exit(0)
 if sys.argv[1:] == ["app-server", "daemon", "start"]:
     sys.exit(0)
 if sys.argv[1:] != ["app-server", "proxy"]:
@@ -58,6 +61,7 @@ results = {
     "initialize": {"userAgent": "notification-fixture"},
     "account/read": {"requiresOpenaiAuth": False, "account": None},
     "model/list": {"data": []},
+    "thread/loaded/list": {"data": ["existing-worker", "existing-question"]},
     "thread/list": {"data": []},
 }
 requests = {
@@ -74,12 +78,21 @@ while True:
     if "id" not in msg:
         continue
     if "method" in msg:
-        send({"id": msg["id"], "result": results[msg["method"]]})
+        if msg["method"] == "thread/read":
+            thread = msg["params"]["threadId"]
+            flags = ["waitingOnUserInput"] if thread == "existing-question" else []
+            result = {"thread": {"id": thread, "status": {"type": "active", "activeFlags": flags}}}
+        else:
+            result = results[msg["method"]]
+        send({"id": msg["id"], "result": result})
         if msg["method"] == "thread/list":
+            send({"method": "thread/status/changed", "params": {"threadId": "new-worker", "status": {"type": "active", "activeFlags": []}}})
             for request_id, request in requests.items():
                 send({"id": request_id, **request})
     else:
         # Only acknowledge the exact response that the server expects for this request ID.
         assert msg == {"id": msg["id"], "result": expected.pop(msg["id"])}, msg
         if not expected:
+            send({"method": "thread/status/changed", "params": {"threadId": "new-worker", "status": {"type": "idle"}}})
+            send({"method": "thread/closed", "params": {"threadId": "existing-question"}})
             send({"method": "thread/started", "params": {"thread": {"id": "round-trip-ok", "cwd": "/fixture", "name": "Both replies verified"}}})

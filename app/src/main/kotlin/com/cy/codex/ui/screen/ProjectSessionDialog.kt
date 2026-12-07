@@ -24,10 +24,11 @@ import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ProjectWorkspace
 import com.cy.codex.ui.component.DialogAction
+import com.cy.codex.ui.component.ShellDialog
+import com.cy.codex.ui.component.focusedImePadding
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassCard
-import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -66,7 +67,7 @@ internal fun ProjectSessionDialog(
         serverIdsBeforeAdd = state.servers.map { it.id }
         onAddServer()
     }
-    GlassDialog(
+    ShellDialog(
         show = true,
         onDismissRequest = onDismiss,
         backdrop = backdrop,
@@ -82,10 +83,10 @@ internal fun ProjectSessionDialog(
                 onAdd = { addingProject = true },
                 onDismiss = onDismiss,
             )
-            return@GlassDialog
+            return@ShellDialog
         }
         Column(
-            Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+            Modifier.focusedImePadding().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (state.servers.isEmpty()) {
@@ -100,7 +101,7 @@ internal fun ProjectSessionDialog(
                             summary =
                                 stringResource(
                                     R.string.server_endpoint,
-                                    server.profile.username,
+                                    state.sshAccounts.firstOrNull { it.id == server.accountId }?.label ?: server.name,
                                     server.profile.host,
                                     server.profile.port,
                                 ),
@@ -177,7 +178,7 @@ private fun ProjectPicker(
                 it.name.contains(term, true) || it.cwd.contains(term, true) || servers[it.serverId]?.name?.contains(term, true) == true
             }.sortedByDescending { it.id == state.selectedProjectId }
     LazyColumn(
-        modifier = Modifier.heightIn(max = 560.dp),
+        modifier = Modifier.focusedImePadding().heightIn(max = 560.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {

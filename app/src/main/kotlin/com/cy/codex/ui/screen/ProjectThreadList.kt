@@ -84,7 +84,7 @@ internal fun ProjectThreadList(
     val groups =
         remember(state.servers, state.projects, state.threads, term) {
             val servers = state.servers.associateBy { it.id }
-            val byDirectory = state.threads.groupBy { it.serverId to it.cwd }
+            val byDirectory = state.threads.filter { it.parentThreadId == null }.groupBy { it.serverId to it.cwd }
             state.projects.mapNotNull { project ->
                 val server =
                     servers[project.serverId]
@@ -100,7 +100,13 @@ internal fun ProjectThreadList(
             }
         }
     val locations = remember(groups) { groups.associateBy { it.first.serverId to it.first.cwd } }
-    val recent = remember(state.threads, locations) { state.threads.filter { (it.serverId to it.cwd) in locations } }
+    val recent =
+        remember(state.threads, locations) {
+            state.threads.filter {
+                it.parentThreadId == null &&
+                    (it.serverId to it.cwd) in locations
+            }
+        }
     val searchingByText = term.isNotEmpty()
     val searchLabel = stringResource(R.string.thread_search)
     val row: @Composable (ThreadSummary, ProjectWorkspace, Boolean) -> Unit = { thread, project, inProject ->

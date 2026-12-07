@@ -1,7 +1,19 @@
 package com.cy.codex.ui.styles
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -10,36 +22,49 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -47,14 +72,118 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.zIndex
 import com.cy.codex.R
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.nav.transition.NavMotion
+import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
+import kotlin.math.abs
+
+private const val RAIL_HIDE_DELAY_MILLIS = 3_000L
+
+private fun <T> NavSettleSpec.animation(): FiniteAnimationSpec<T> =
+    when (this) {
+        is NavSettleSpec.Tween -> tween(durationMillis, easing = easing)
+        is NavSettleSpec.Spring -> spring(dampingRatio, stiffness)
+    }
+
+@Composable
+internal fun <T> NavigationPage(
+    target: T,
+    order: (T) -> Int,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit,
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    AnimatedContent(
+        targetState = target,
+        modifier = modifier.clipToBounds(),
+        transitionSpec = {
+            val forward = order(targetState) >= order(initialState)
+            val sign = if (forward != rtl) 1 else -1
+            val motion = NavMotion.Default.programmatic
+            (
+                slideInHorizontally(motion.animation()) { width -> sign * if (forward) width else width / 4 } togetherWith
+                    slideOutHorizontally(motion.animation()) { width -> -sign * if (forward) width / 4 else width }
+            ).apply {
+                targetContentZIndex = if (forward) 1f else -1f
+            }
+        },
+        label = "NavigationPage",
+    ) { page -> Box(Modifier.fillMaxSize().background(shellSurfaceTones().background)) { content(page) } }
+}
+
+@Composable
+internal fun NavigationPager(
+    pages: List<String>,
+    content: @Composable (page: String, active: Boolean, navigate: (String) -> Unit) -> Unit,
+) {
+    val pager = rememberPagerState { pages.size }
+    val scope = rememberCoroutineScope()
+    val reveal = LocalRevealNavigationRail.current
+    val threshold = with(LocalDensity.current) { 48.dp.toPx() }
+    val boundary =
+        remember(pager, reveal, threshold) {
+            object : NestedScrollConnection {
+                private var overdrag = 0f
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput && pager.settledPage == 0 && !pager.canScrollBackward && available.x > 0f) {
+                        val previous = overdrag
+                        overdrag += available.x
+                        if (previous < threshold && overdrag >= threshold) reveal?.invoke()
+                    } else {
+                        overdrag = 0f
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPostFling(
+                    consumed: Velocity,
+                    available: Velocity,
+                ): Velocity {
+                    overdrag = 0f
+                    return Velocity.Zero
+                }
+            }
+        }
+    HorizontalPager(
+        state = pager,
+        key = { pages[it] },
+        reverseLayout = LocalLayoutDirection.current == LayoutDirection.Rtl,
+        userScrollEnabled = pages.size > 1,
+        modifier = Modifier.fillMaxSize().nestedScroll(boundary),
+        flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = NavMotion.Default.commit.animation()),
+        overscrollEffect = null,
+    ) { index ->
+        content(pages[index], index == pager.settledPage) { target ->
+            val position = pages.indexOf(target)
+            if (position >=
+                0
+            ) {
+                scope.launch { pager.animateScrollToPage(position, animationSpec = NavMotion.Default.programmatic.animation()) }
+            }
+        }
+    }
+}
+
+internal val LocalRevealNavigationRail = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 internal val LocalNavigationLogoBounds = staticCompositionLocalOf<(Rect) -> Unit> { {} }
 
@@ -66,7 +195,8 @@ internal val LocalNavigationHover = staticCompositionLocalOf<NavigationHoverStat
 fun Navigation(
     modifier: Modifier = Modifier,
     layout: NavigationLayout = NavigationLayout(),
-    windowInsets: WindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
+    windowInsets: WindowInsets = shellWindowInsets,
+    blurSystemBars: Boolean = true,
     background: @Composable BoxScope.() -> Unit = {
         Box(Modifier.matchParentSize().background(shellSurfaceTones().background))
     },
@@ -76,6 +206,7 @@ fun Navigation(
     listCard: (@Composable BoxScope.() -> Unit)? = null,
     listVisible: Boolean = true,
     singlePane: Boolean = false,
+    railPinned: Boolean = false,
     previewCard: (@Composable BoxScope.(key: Any, dismiss: () -> Unit) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -101,7 +232,20 @@ fun Navigation(
     var railGap by remember { mutableStateOf(Rect.Zero) }
     var logoBounds by remember { mutableStateOf(Rect.Zero) }
     val reportLogo = remember { { bounds: Rect -> logoBounds = bounds } }
-    val previewState = rememberNavigationSecondaryMenuState(previewCard != null && !listVisible)
+    val docked = listVisible && !singlePane
+    val previewState = rememberNavigationSecondaryMenuState(previewCard != null && !docked)
+    var railVisible by remember(singlePane) { mutableStateOf(true) }
+    val railHover = remember { MutableInteractionSource() }
+    val railHovered by railHover.collectIsHoveredAsState()
+    var railPressed by remember { mutableStateOf(false) }
+    val reveal: () -> Unit = { railVisible = true }
+    LaunchedEffect(singlePane, railVisible, railPinned, previewState.visible.isPresent, railHovered, railPressed) {
+        if (singlePane && railVisible && !railPinned && !previewState.visible.isPresent && !railHovered && !railPressed) {
+            delay(RAIL_HIDE_DELAY_MILLIS)
+            railVisible = false
+            hoverState.longPressed = null
+        }
+    }
     val latestList by rememberUpdatedState(listCard)
     val latestPreview by rememberUpdatedState(previewCard)
     val sharedList =
@@ -117,41 +261,72 @@ fun Navigation(
                 }
             }
         }
-    Box(modifier = modifier.fillMaxSize().navigationOutsidePress(previewState, hoverState)) {
-        CompositionLocalProvider(LocalNavigationHover provides hoverState, LocalNavigationLogoBounds provides reportLogo) {
+    val revealLabel = stringResource(R.string.nav_expand_sessions)
+    val revealGesture =
+        if (singlePane && !railVisible && !railPinned) {
+            Modifier.revealRailOnDrag(rtl, reveal).semantics {
+                customActions =
+                    listOf(
+                        CustomAccessibilityAction(revealLabel) {
+                            reveal()
+                            true
+                        },
+                    )
+            }
+        } else {
+            Modifier
+        }
+    Box(modifier = modifier.fillMaxSize().then(revealGesture).navigationOutsidePress(previewState, hoverState) { logoBounds }) {
+        CompositionLocalProvider(
+            LocalNavigationHover provides hoverState,
+            LocalNavigationLogoBounds provides reportLogo,
+            LocalRevealNavigationRail provides if (singlePane) reveal else null,
+        ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val usableWidth = windowInsets.availableWidth(maxWidth)
                 val listWidth =
                     if (!singlePane) {
-                        layout.listCardWidth(maxWidth)
+                        layout.listCardWidth(usableWidth)
                     } else {
-                        (maxWidth - layout.cardMargin * 2 - layout.railWidth - layout.cardSpacing).coerceAtLeast(0.dp)
+                        (usableWidth - layout.cardMargin * 2 - layout.railWidth - layout.cardSpacing).coerceAtLeast(0.dp)
                     }
                 val showListCard = listCard != null && listWidth > 0.dp
                 // Hover previews a collapsed list; otherwise it labels the icon-only destinations.
-                val previewEnabled = previewCard != null && showListCard && !listVisible
+                val previewEnabled = previewCard != null && showListCard && !docked
                 val previewOwnsList = previewEnabled && previewState.visible.isPresent
                 val itemLabelsEnabled = !previewEnabled
                 val topGroup =
-                    NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled)
+                    NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled, singlePane)
                         .apply(topItems)
                 val bottomGroup =
-                    NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled)
+                    NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled, singlePane)
                         .apply(bottomItems)
-                val dockVisible = showListCard && listVisible
+                val dockVisible = showListCard && docked
                 val dock = remember { NavigationVisibility(dockVisible) }
                 dock.targetState = dockVisible
                 val expansion = dock.progress()
                 val previewExpansion = previewState.visible.progress()
-                val listExtent = if (singlePane) 0.dp else (listWidth + layout.cardSpacing) * maxOf(expansion, previewExpansion)
-                val contentStart = layout.cardMargin + layout.railWidth + layout.cardSpacing + listExtent
+                // The dock moves the reading column without remeasuring its contents.
+                val dockStart =
+                    layout.cardMargin + layout.railWidth + layout.cardSpacing +
+                        if (showListCard) listWidth + layout.cardSpacing else 0.dp
+                val pageClearance = if (singlePane) 0.dp else dockStart + layout.cardMargin
+                val startPadding =
+                    when {
+                        singlePane -> 0.dp
+                        showListCard -> lerp(pageClearance / 2, dockStart, expansion)
+                        else -> dockStart
+                    }
                 Box(Modifier.fillMaxSize().layerBackdrop(shellBackdrop)) {
                     background()
-                    if (!singlePane || !dockVisible) {
-                        Box(
-                            Modifier.fillMaxSize().windowInsetsPadding(windowInsets).padding(start = contentStart),
-                            content = content,
-                        )
-                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(windowInsets.only(WindowInsetsSides.Horizontal))
+                            .offset(x = startPadding)
+                            .padding(end = pageClearance),
+                        content = content,
+                    )
                 }
                 // The cards float above the page and stay inside the safe area. Their derived
                 // hover layer replays the page recorded above.
@@ -161,36 +336,60 @@ fun Navigation(
                         .onGloballyPositioned { hoverCoordinates = it }
                         .layerBackdrop(hoverBackdrop),
                 ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxHeight()
-                                .windowInsetsPadding(windowInsets)
-                                .padding(layout.cardMargin),
+                    if (blurSystemBars) ScreenEdgeBlur(shellBackdrop)
+                    AnimatedVisibility(
+                        visible = !singlePane || railVisible || railPinned,
+                        enter = slideInHorizontally { if (rtl) it else -it },
+                        exit = slideOutHorizontally { if (rtl) it else -it },
                     ) {
-                        Box(
-                            Modifier.zIndex(1f).onGloballyPositioned {
-                                val rail = it.boundsInWindow()
-                                val left = if (rtl) rail.left - gapWidth else rail.right
-                                railGap = Rect(left, rail.top, left + gapWidth, rail.bottom)
-                            },
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxHeight()
+                                    .windowInsetsPadding(windowInsets)
+                                    .padding(layout.cardMargin),
                         ) {
-                            NavigationRailCard(layout, style, header, topGroup, bottomGroup)
-                        }
-                        if (showListCard && (listVisible || expansion > 0f)) {
-                            Spacer(Modifier.width(layout.cardSpacing))
-                            AnchoredNavigationSurface(
-                                source = railGap.anchorBeside(logoBounds),
-                                progress = expansion,
-                                style = style,
-                                cornerRadius = layout.menuCornerRadius,
-                                modifier = Modifier.width(listWidth).fillMaxHeight(),
-                                surfaceModifier = Modifier.testTag("navigation_docked_surface"),
+                            Box(
+                                Modifier
+                                    .zIndex(1f)
+                                    .hoverable(railHover, enabled = singlePane)
+                                    .pointerInput(singlePane) {
+                                        if (singlePane) {
+                                            awaitEachGesture {
+                                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                railPressed = true
+                                                try {
+                                                    do {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    } while (event.changes.any { it.pressed })
+                                                } finally {
+                                                    railPressed = false
+                                                }
+                                            }
+                                        }
+                                    }.onGloballyPositioned {
+                                        val rail = it.boundsInWindow()
+                                        val left = if (rtl) rail.left - gapWidth else rail.right
+                                        railGap = Rect(left, rail.top, left + gapWidth, rail.bottom)
+                                    },
                             ) {
-                                Box(
-                                    Modifier.fillMaxSize().then(if (listVisible) Modifier else Modifier.clearAndSetSemantics {}),
+                                NavigationRailCard(layout, style, header, topGroup, bottomGroup)
+                            }
+                            if (showListCard && (docked || expansion > 0f)) {
+                                Spacer(Modifier.width(layout.cardSpacing))
+                                AnchoredNavigationSurface(
+                                    source = railGap.anchorBeside(logoBounds),
+                                    progress = expansion,
+                                    style = style,
+                                    cornerRadius = layout.menuCornerRadius,
+                                    modifier = Modifier.width(listWidth).fillMaxHeight(),
+                                    surfaceModifier = Modifier.testTag("navigation_docked_surface"),
                                 ) {
-                                    NavigationListLayer(live = !previewOwnsList) { sharedList(null) }
+                                    Box(
+                                        Modifier.fillMaxSize().then(if (docked) Modifier else Modifier.clearAndSetSemantics {}),
+                                    ) {
+                                        NavigationListLayer(live = !previewOwnsList) { sharedList(null) }
+                                    }
                                 }
                             }
                         }
@@ -213,10 +412,42 @@ fun Navigation(
                 }
             }
         }
+        if (singlePane && !railVisible && !railPinned) {
+            // Android limits back-gesture exclusions to 200 dp per edge.
+            Spacer(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(24.dp)
+                    .height(200.dp)
+                    .systemGestureExclusion(),
+            )
+        }
         // Rendered last so the pill floats above every card, outside the rail's bounds.
         NavigationHoverLabels(state = hoverState, railGap = railGap, backdrop = hoverBackdrop)
     }
 }
+
+private fun Modifier.revealRailOnDrag(
+    rtl: Boolean,
+    reveal: () -> Unit,
+): Modifier =
+    pointerInput(rtl) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            do {
+                val change = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: break
+                if (change.isConsumed || !change.pressed) break
+                val drag = change.position - down.position
+                if (abs(drag.y) > viewConfiguration.touchSlop && abs(drag.y) >= abs(drag.x)) break
+                val towardsPage = if (rtl) -drag.x else drag.x
+                if (towardsPage > viewConfiguration.touchSlop * 2) {
+                    reveal()
+                    change.consume()
+                    break
+                }
+            } while (true)
+        }
+    }
 
 /** The outgoing surface replays its last frame while the live list moves to the incoming surface. */
 @Composable
@@ -261,7 +492,6 @@ private fun NavigationRailCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (header != null) {
-                // The header toggles the docked list only on tap; it never previews the menu.
                 Box(
                     modifier =
                         Modifier
@@ -313,6 +543,7 @@ class NavigationScope internal constructor(
     private val itemLabelsEnabled: Boolean,
     private val previewState: NavigationSecondaryMenuState,
     private val previewEnabled: Boolean,
+    private val singlePane: Boolean,
 ) {
     private val entries = mutableListOf<LazyListScope.() -> Unit>()
     internal val hasEntries: Boolean get() = entries.isNotEmpty()
@@ -337,26 +568,30 @@ class NavigationScope internal constructor(
     ) {
         entries += {
             item(key = key, contentType = "navigationItem") {
+                val showLabel =
+                    itemLabelsEnabled ||
+                        (singlePane && previewState.visible.targetState && previewState.anchor?.key == key)
                 // Both gesture wrappers must share the tile's touch bounds.
                 NavigationSecondaryMenuOptionTrigger(
                     state = previewState,
                     itemKey = key,
                     enabled = previewEnabled && enabled,
                     onActivate = onClick,
+                    tapOnly = singlePane,
                 ) { activate ->
                     NavigationItemHoverLabel(
                         text = label,
-                        enabled = itemLabelsEnabled && enabled,
+                        enabled = showLabel && enabled,
                     ) { showName ->
                         NavigationItem(
-                            selected = selected,
+                            selected = if (singlePane && previewState.visible.targetState) previewState.anchor?.key == key else selected,
                             onClick = activate,
                             contentDescription = contentDescription,
-                            modifier = if (previewEnabled && onLongClick == null) modifier.ignoreLongPress() else modifier,
+                            modifier = if (previewEnabled && !showLabel && onLongClick == null) modifier.ignoreLongPress() else modifier,
                             enabled = enabled,
                             layout = layout,
                             onLongClick =
-                                if (itemLabelsEnabled) {
+                                if (showLabel) {
                                     {
                                         onLongClick?.invoke()
                                         showName()
@@ -365,7 +600,7 @@ class NavigationScope internal constructor(
                                     onLongClick
                                 },
                             onLongClickLabel =
-                                onLongClickLabel ?: if (itemLabelsEnabled) stringResource(R.string.nav_show_name) else null,
+                                onLongClickLabel ?: if (showLabel) stringResource(R.string.nav_show_name) else null,
                             interactionSource = interactionSource,
                             selectedContent = selectedContent,
                             content = content,

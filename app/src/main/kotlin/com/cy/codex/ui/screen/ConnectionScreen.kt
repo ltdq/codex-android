@@ -7,10 +7,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -52,6 +55,10 @@ import com.cy.codex.state.RemoteServer
 import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.DigitsInputTransform
 import com.cy.codex.ui.component.PasswordOutputTransform
+import com.cy.codex.ui.component.ShellDialog
+import com.cy.codex.ui.component.focusedImePadding
+import com.cy.codex.ui.styles.NavigationPage
+import com.cy.codex.ui.styles.shellWindowInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -62,7 +69,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -83,11 +89,13 @@ internal fun ConnectionScreen(
         SystemSettingsScreen(modifier)
         return
     }
+    var accountOnly by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(addServerRequested) {
         if (addServerRequested) {
+            accountOnly = false
             editingId = null
             editing = true
             actions.dismissError()
@@ -96,37 +104,48 @@ internal fun ConnectionScreen(
     }
     val cancelEditor = {
         editing = false
-        if (editingId == null) onAddServerCancelled()
+        if (!accountOnly && editingId == null) onAddServerCancelled()
     }
-    if (editing) {
-        key(editingId) {
-            ServerEditor(
-                server = state.servers.find { it.id == editingId },
+    NavigationPage(target = editing, order = { if (it) 1 else 0 }, modifier = modifier) { editor ->
+        if (editor) {
+            key(editingId, accountOnly) {
+                ServerEditor(
+                    accountOnly = accountOnly,
+                    server = state.servers.find { it.id == editingId },
+                    state = state,
+                    actions = actions,
+                    onCancel = cancelEditor,
+                    onRemove = { deletingId = editingId },
+                    onSaved = {
+                        editing = false
+                        if (!accountOnly) onServerSaved()
+                    },
+                    modifier = Modifier,
+                )
+            }
+        } else {
+            RemoteConnectionsScreen(
                 state = state,
                 actions = actions,
-                onCancel = cancelEditor,
-                onRemove = { deletingId = editingId },
-                onSaved = {
-                    editing = false
-                    onServerSaved()
+                modifier = Modifier,
+                backdrop = backdrop,
+                onAddAccount = {
+                    accountOnly = true
+                    editingId = null
+                    editing = true
+                    actions.dismissError()
                 },
-                modifier = modifier,
+                onEdit = { id ->
+                    accountOnly = false
+                    editingId = id
+                    editing = true
+                    actions.dismissError()
+                },
             )
         }
-    } else {
-        RemoteConnectionsScreen(
-            state = state,
-            actions = actions,
-            modifier = modifier,
-            onEdit = { id ->
-                editingId = id
-                editing = true
-                actions.dismissError()
-            },
-        )
     }
     state.servers.find { it.id == deletingId }?.let { server ->
-        GlassDialog(
+        ShellDialog(
             show = true,
             onDismissRequest = { deletingId = null },
             backdrop = backdrop,
@@ -153,13 +172,13 @@ internal fun ConnectionScreen(
 private enum class AuthenticationMethod(
     val label: Int,
 ) {
-    Saved(R.string.server_auth_saved),
     Password(R.string.server_auth_password),
     Key(R.string.server_auth_key),
 }
 
 @Composable
 private fun ServerEditor(
+    accountOnly: Boolean,
     server: RemoteServer?,
     state: ClientState,
     actions: ClientActions,
@@ -170,14 +189,19 @@ private fun ServerEditor(
 ) {
     val name = rememberTextFieldState(server?.name.orEmpty())
     val host = rememberTextFieldState(server?.profile?.host.orEmpty())
-    val username = rememberTextFieldState(server?.profile?.username.orEmpty())
+    var selectedAccountId by rememberSaveable(server?.id, accountOnly) {
+        mutableStateOf(if (accountOnly) null else server?.accountId ?: state.sshAccounts.firstOrNull()?.id)
+    }
+    val selectedAccount = state.sshAccounts.find { it.id == selectedAccountId }
+    val label = rememberTextFieldState()
+    val username = remember { TextFieldState() }
     val port = rememberTextFieldState((server?.profile?.port ?: 22).toString())
     val command = rememberTextFieldState(server?.profile?.codexCommand ?: "codex")
     var advanced by rememberSaveable(server?.id) {
         mutableStateOf((server?.profile?.port ?: 22) != 22 || (server?.profile?.codexCommand ?: "codex") != "codex")
     }
     var chosenMethod by rememberSaveable(server?.id) {
-        mutableStateOf(if (server == null) AuthenticationMethod.Password else AuthenticationMethod.Saved)
+        mutableStateOf(AuthenticationMethod.Password)
     }
     var submitted by rememberSaveable(server?.id) { mutableStateOf(false) }
     // Secrets intentionally have no SaveableStateRegistry or disk representation.
@@ -247,7 +271,9 @@ private fun ServerEditor(
                 }
             }
         }
-    val enabled = pendingRevision == null
+    var savingAccount by remember { mutableStateOf(false) }
+    var accountError by remember { mutableStateOf<String?>(null) }
+    val enabled = pendingRevision == null && !savingAccount
     BackHandler { if (enabled) onCancel() }
     val profile =
         SshProfile(
@@ -256,26 +282,28 @@ private fun ServerEditor(
             username = username.text.trim().toString(),
             codexCommand = command.text.trim().toString(),
         )
-    val sameAccount =
-        server?.profile?.let {
-            it.host == profile.host && it.port == profile.port && it.username == profile.username
-        } == true
-    val methods = AuthenticationMethod.entries.filter { it != AuthenticationMethod.Saved || sameAccount }
-    val method = chosenMethod.takeIf { it in methods } ?: AuthenticationMethod.Password
+    val methods = AuthenticationMethod.entries
+    val method = chosenMethod
     val problem =
         when {
-            name.text.isBlank() -> R.string.server_missing_name
-            profile.host.isEmpty() || profile.host.any(Char::isWhitespace) -> R.string.server_missing_host
+            !accountOnly && name.text.isBlank() -> R.string.server_missing_name
+            !accountOnly && (profile.host.isEmpty() || profile.host.any(Char::isWhitespace)) -> R.string.server_missing_host
+            !accountOnly && profile.port !in 1..65535 -> R.string.server_invalid_port
+            !accountOnly && profile.codexCommand.isEmpty() -> R.string.server_missing_command
+            selectedAccount != null -> null
+            label.text.isBlank() -> R.string.ssh_missing_label
             profile.username.isEmpty() -> R.string.server_missing_user
-            profile.port !in 1..65535 -> R.string.server_invalid_port
-            profile.codexCommand.isEmpty() -> R.string.server_missing_command
-            !profile.isValid -> R.string.client_invalid_profile
             method == AuthenticationMethod.Password && password.text.isEmpty() -> R.string.server_missing_password
             method == AuthenticationMethod.Key && privateKey == null -> R.string.server_missing_key
             else -> null
         }
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier
+            .fillMaxSize()
+            .focusedImePadding()
+            .verticalScroll(rememberScrollState())
+            .windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Vertical))
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
@@ -283,78 +311,101 @@ private fun ServerEditor(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(if (server == null) R.string.server_add else R.string.server_edit_title),
+                stringResource(
+                    when {
+                        accountOnly -> R.string.ssh_add_account
+                        server == null -> R.string.server_add
+                        else -> R.string.server_edit_title
+                    },
+                ),
                 modifier = Modifier.semantics { heading() },
                 style = MiuixTheme.textStyles.title2,
             )
-            TextField(
-                state = name,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled,
-                label = stringResource(R.string.server_name),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                lineLimits = TextFieldLineLimits.SingleLine,
-            )
-            TextField(
-                state = host,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled,
-                label = stringResource(R.string.connection_host),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                lineLimits = TextFieldLineLimits.SingleLine,
-            )
-            TextField(
-                state = username,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled,
-                label = stringResource(R.string.connection_user),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                lineLimits = TextFieldLineLimits.SingleLine,
-            )
-            WindowDropdownPreference(
-                title = stringResource(R.string.server_auth_method),
-                items = methods.map { stringResource(it.label) },
-                selectedIndex = methods.indexOf(method),
-                insideMargin = PaddingValues(vertical = 8.dp),
-                enabled = enabled,
-                onSelectedIndexChange = {
-                    chosenMethod = methods[it]
-                    importError = null
-                },
-            )
-            when (method) {
-                AuthenticationMethod.Saved -> {}
-
-                AuthenticationMethod.Password -> {
-                    TextField(
-                        state = password,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = enabled,
-                        label = stringResource(R.string.connection_password),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        outputTransformation = PasswordOutputTransform,
-                    )
-                }
-
-                AuthenticationMethod.Key -> {
-                    Button(
-                        onClick = { keyLauncher.launch(arrayOf("*/*")) },
-                        enabled = enabled,
-                    ) { Text(stringResource(if (privateKey == null) R.string.connection_key else R.string.server_replace_key)) }
-                    if (privateKey != null) {
-                        keyName?.let { Text(it, style = MiuixTheme.textStyles.body2) }
+            if (!accountOnly) {
+                TextField(
+                    state = name,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    label = stringResource(R.string.server_name),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                TextField(
+                    state = host,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    label = stringResource(R.string.connection_host),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                WindowDropdownPreference(
+                    title = stringResource(R.string.ssh_account),
+                    items = state.sshAccounts.map { it.label } + stringResource(R.string.ssh_add_account),
+                    selectedIndex = state.sshAccounts.indexOf(selectedAccount).takeIf { it >= 0 } ?: state.sshAccounts.size,
+                    insideMargin = PaddingValues(vertical = 8.dp),
+                    enabled = enabled,
+                    onSelectedIndexChange = { selectedAccountId = state.sshAccounts.getOrNull(it)?.id },
+                )
+            }
+            if (selectedAccount == null) {
+                TextField(
+                    state = label,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    label = stringResource(R.string.ssh_account_label),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                TextField(
+                    state = username,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                    label = stringResource(R.string.connection_user),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+                WindowDropdownPreference(
+                    title = stringResource(R.string.server_auth_method),
+                    items = methods.map { stringResource(it.label) },
+                    selectedIndex = methods.indexOf(method),
+                    insideMargin = PaddingValues(vertical = 8.dp),
+                    enabled = enabled,
+                    onSelectedIndexChange = {
+                        chosenMethod = methods[it]
+                        importError = null
+                    },
+                )
+                when (method) {
+                    AuthenticationMethod.Password -> {
                         TextField(
-                            state = passphrase,
+                            state = password,
                             modifier = Modifier.fillMaxWidth(),
                             enabled = enabled,
-                            label = stringResource(R.string.connection_passphrase),
+                            label = stringResource(R.string.connection_password),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             lineLimits = TextFieldLineLimits.SingleLine,
                             outputTransformation = PasswordOutputTransform,
                         )
                     }
-                    importError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
+
+                    AuthenticationMethod.Key -> {
+                        Button(
+                            onClick = { keyLauncher.launch(arrayOf("*/*")) },
+                            enabled = enabled,
+                        ) { Text(stringResource(if (privateKey == null) R.string.connection_key else R.string.server_replace_key)) }
+                        if (privateKey != null) {
+                            keyName?.let { Text(it, style = MiuixTheme.textStyles.body2) }
+                            TextField(
+                                state = passphrase,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = enabled,
+                                label = stringResource(R.string.connection_passphrase),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                outputTransformation = PasswordOutputTransform,
+                            )
+                        }
+                        importError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
+                    }
                 }
             }
             Text(
@@ -362,30 +413,33 @@ private fun ServerEditor(
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            TextButton(
-                text = stringResource(if (advanced) R.string.server_hide_advanced else R.string.server_show_advanced),
-                onClick = { advanced = !advanced },
-                enabled = enabled,
-            )
-            if (advanced) {
-                TextField(
-                    state = port,
-                    modifier = Modifier.fillMaxWidth(),
+            if (!accountOnly) {
+                TextButton(
+                    text = stringResource(if (advanced) R.string.server_hide_advanced else R.string.server_show_advanced),
+                    onClick = { advanced = !advanced },
                     enabled = enabled,
-                    label = stringResource(R.string.connection_port),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    inputTransformation = DigitsInputTransform(5),
                 )
-                TextField(
-                    state = command,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = enabled,
-                    label = stringResource(R.string.connection_command),
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                )
+                if (advanced) {
+                    TextField(
+                        state = port,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled,
+                        label = stringResource(R.string.connection_port),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        inputTransformation = DigitsInputTransform(5),
+                    )
+                    TextField(
+                        state = command,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled,
+                        label = stringResource(R.string.connection_command),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                    )
+                }
             }
+            accountError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
             if (submitted && problem != null) {
                 Text(
                     stringResource(problem),
@@ -398,15 +452,44 @@ private fun ServerEditor(
                     focusManager.clearFocus()
                     submitted = true
                     if (problem == null) {
-                        pendingRevision = state.serverSaveRevision
-                        actions.saveServer(
-                            server?.id,
-                            name.text.trim().toString(),
-                            profile,
-                            if (method == AuthenticationMethod.Password) password.text.toString() else "",
-                            if (method == AuthenticationMethod.Key) privateKey?.copyOf() else null,
-                            if (method == AuthenticationMethod.Key) passphrase.text.toString() else "",
-                        )
+                        val newPassword =
+                            if (selectedAccount == null &&
+                                method == AuthenticationMethod.Password
+                            ) {
+                                password.text.toString()
+                            } else {
+                                ""
+                            }
+                        val newKey = if (selectedAccount == null && method == AuthenticationMethod.Key) privateKey?.copyOf() else null
+                        val newPassphrase = if (newKey != null) passphrase.text.toString() else ""
+                        if (accountOnly) {
+                            savingAccount = true
+                            accountError = null
+                            scope.launch {
+                                try {
+                                    actions.createSshAccount(label.text.toString(), profile.username, newPassword, newKey, newPassphrase)
+                                    onSaved()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    accountError = error.localizedMessage
+                                } finally {
+                                    savingAccount = false
+                                }
+                            }
+                        } else {
+                            pendingRevision = state.serverSaveRevision
+                            actions.saveServer(
+                                server?.id,
+                                name.text.trim().toString(),
+                                profile,
+                                newPassword,
+                                newKey,
+                                newPassphrase,
+                                selectedAccount?.id,
+                                label.text.toString(),
+                            )
+                        }
                     } else if (problem == R.string.server_invalid_port || problem == R.string.server_missing_command) {
                         advanced = true
                     }
@@ -435,7 +518,7 @@ internal fun HostKeyDialog(
     actions: ClientActions,
     backdrop: Backdrop? = null,
 ) {
-    GlassDialog(
+    ShellDialog(
         show = true,
         onDismissRequest = actions::rejectHost,
         backdrop = backdrop,
@@ -444,6 +527,17 @@ internal fun HostKeyDialog(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(challenge.host)
+            if (challenge.changed) {
+                Text(stringResource(R.string.ssh_previous_pin))
+                SelectionContainer {
+                    Text(
+                        challenge.previousFingerprint,
+                        fontFamily = FontFamily.Monospace,
+                        style = MiuixTheme.textStyles.body2,
+                    )
+                }
+                Text(stringResource(R.string.ssh_presented_pin))
+            }
             SelectionContainer {
                 Text(
                     challenge.fingerprint,

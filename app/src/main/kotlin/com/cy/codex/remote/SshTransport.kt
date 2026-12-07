@@ -39,6 +39,9 @@ data class SshProfile(
     val fingerprint: String = "",
     val codexCommand: String = "codex",
 ) {
+    val address: String
+        get() = if (':' in host) "[${host.removeSurrounding("[", "]")}]:$port" else "$host:$port"
+
     val isValid: Boolean
         get() =
             host.isNotBlank() && host.none { it.isWhitespace() || it == '\u0000' } &&
@@ -57,6 +60,7 @@ class HostKeyRequired(
     val host: String,
     val fingerprint: String,
     val changed: Boolean,
+    val previousFingerprint: String,
 ) : IOException(if (changed) "SSH host key changed" else "SSH host key requires verification")
 
 /** Callers validate the profile before connecting. Closing the channel never interrupts a turn. */
@@ -178,8 +182,20 @@ object SshTransport {
                         }
 
                         '2'.code -> {
+                            val detail = readDiagnostic(input)
                             throw IOException(
-                                "Cannot start the Codex daemon. Run ‘codex app-server daemon start’ on the server for details.",
+                                detail.ifBlank { "Cannot start the Codex daemon. Run ‘codex app-server daemon start’ on the server." },
+                            )
+                        }
+
+                        '3'.code -> {
+                            val detail = readDiagnostic(input)
+                            throw IOException(
+                                if (detail.isEmpty()) {
+                                    "Codex executable cannot run. Set its absolute path in the server settings."
+                                } else {
+                                    "Codex executable cannot run: $detail"
+                                },
                             )
                         }
 
@@ -218,19 +234,60 @@ object SshTransport {
         codexCommand: String,
         marker: String,
     ): String {
-        // sshd executes this command with the account's shell, which may be fish. Keep the
-        // launcher portable and let /bin/sh interpret the script after the login PATH is loaded.
+        // Tool installers put PATH changes in terminal startup files, so run the remote command
+        // through an interactive login shell like the official desktop client does. The managed
+        // daemon release is a native binary, so the default command prefers it over npm shims
+        // that need node on that PATH.
         val script =
             $$"""
-            PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:/opt/homebrew/bin"
+            PATH="${CODEX_INSTALL_DIR:-$HOME/.local/bin}:$PATH:$HOME/.bun/bin:$HOME/.npm-global/bin:/opt/homebrew/bin"
             export PATH
-            if ! command -v "$1" >/dev/null; then printf '%s1' "$2"; exit 127; fi
-            if ! "$1" app-server daemon start </dev/null >/dev/null; then printf '%s2' "$2"; exit 1; fi
+            codex="$1"
+            if [ "$codex" = "codex" ]; then
+              packages="${CODEX_HOME:-$HOME/.codex}/packages"
+              for binary in "$packages/app-server-daemon/current/bin/codex" \
+                            "$packages/standalone/current/bin/codex" "$packages/standalone/current/codex"; do
+                if [ -x "$binary" ]; then codex="$binary"; break; fi
+              done
+            fi
+            if ! command -v "$codex" >/dev/null; then printf '%s1' "$2"; exit 127; fi
+            version=$("$codex" --version 2>&1)
+            if [ $? -ne 0 ]; then printf '%s3' "$2"; printf '%s' "$version"; exit 1; fi
+            if [ "${CODEX_SSH_SKIP_APP_SERVER_BOOT:-}" != "true" ]; then
+              if ! diagnostic=$("$codex" app-server daemon start </dev/null 2>&1); then
+                printf '%s2' "$2"; printf '%s' "$diagnostic"; exit 1
+              fi
+            fi
             printf '%s0' "$2"
-            exec "$1" app-server proxy
+            exec "$codex" app-server proxy
             """.trimIndent()
         val inner = "exec /bin/sh -c ${shellQuote(script)} sh ${shellQuote(codexCommand)} ${shellQuote(marker)}"
-        return "exec \"\$SHELL\" -lc ${shellQuote(inner)}"
+        val cshInit =
+            listOf(
+                "set loginsh=1",
+                "if ( -r /etc/csh.login ) source /etc/csh.login",
+                "if ( -r ~/.login ) source ~/.login",
+                "exec /bin/sh -c \"\$CODEX_REMOTE_PAYLOAD\"",
+            ).joinToString("; ")
+        val posixInit =
+            "CODEX_HOME=\"\${CODEX_HOME:-\$HOME/.codex}\"; export CODEX_HOME; " +
+                "exec /bin/sh -c \"\$CODEX_REMOTE_PAYLOAD\""
+        val launcher =
+            $$"""
+            if [ -z "$SHELL" ] || [ ! -x "$SHELL" ]; then
+              echo "Codex remote SSH requires SHELL to point to an executable login shell" >&2
+              exit 127
+            fi
+            CODEX_REMOTE_PAYLOAD="$1"
+            export CODEX_REMOTE_PAYLOAD
+            case "${SHELL##*/}" in
+              csh|tcsh) exec "$SHELL" -i -c $${shellQuote(cshInit)} ;;
+              nu) exec "$SHELL" -l -i -c $${shellQuote("exec /bin/sh -c \$env.CODEX_REMOTE_PAYLOAD")} ;;
+              fish|xonsh) exec "$SHELL" -l -i -c $${shellQuote("exec /bin/sh -c \"\$CODEX_REMOTE_PAYLOAD\"")} ;;
+              *) exec "$SHELL" -l -i -c $${shellQuote(posixInit)} ;;
+            esac
+            """.trimIndent()
+        return "sh -c ${shellQuote(launcher)} sh ${shellQuote(inner)}"
     }
 
     internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
@@ -255,6 +312,17 @@ object SshTransport {
             if (matched == marker.size) return
         }
         throw IOException("Remote shell output exceeds synchronization limit")
+    }
+
+    internal fun readDiagnostic(input: InputStream): String {
+        val buffer = ByteArray(8 * 1024)
+        var size = 0
+        while (size < buffer.size) {
+            val count = input.read(buffer, size, buffer.size - size)
+            if (count < 0) break
+            size += count
+        }
+        return buffer.decodeToString(0, size).trim().take(500)
     }
 }
 
@@ -281,7 +349,7 @@ internal class PinnedHostKeyRepository(
         ) {
             return HostKeyRepository.OK
         }
-        rejection = HostKeyRequired(profile.host, fingerprint, profile.fingerprint.isNotBlank())
+        rejection = HostKeyRequired(profile.address, fingerprint, profile.fingerprint.isNotBlank(), profile.fingerprint)
         return if (profile.fingerprint.isBlank()) HostKeyRepository.NOT_INCLUDED else HostKeyRepository.CHANGED
     }
 

@@ -7,8 +7,27 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.PendingApproval
+
+internal data class AgentActivity(
+    val working: Int,
+    val waiting: Int,
+)
+
+internal fun ClientState.agentActivity(): AgentActivity {
+    val waiting = approvals.mapTo(mutableSetOf()) { it.threadId }
+    val working = mutableSetOf<String>()
+    if (activeTurnId != null) selectedThreadId?.let(working::add)
+    for ((id, status) in loadedThreadStatuses) {
+        when (status) {
+            "waitingOnApproval", "waitingOnUserInput" -> waiting.add(id)
+            "active", "inProgress", "running" -> working.add(id)
+        }
+    }
+    return AgentActivity(working.count { it !in waiting }, waiting.size)
+}
 
 internal class SessionNotifications(
     private val context: Context,
@@ -40,6 +59,7 @@ internal class SessionNotifications(
     fun connection(
         status: ConnectionStatus,
         host: String,
+        activity: AgentActivity,
     ): Notification =
         Notification
             .Builder(context, CONNECTION_CHANNEL)
@@ -49,8 +69,14 @@ internal class SessionNotifications(
                     .getString(
                         if (status == ConnectionStatus.CONNECTED) R.string.notification_connected else R.string.notification_connecting,
                     ),
-            ).setContentText(host)
-            .setContentIntent(openActivity())
+            ).setSubText(host)
+            .setContentText(
+                if (status == ConnectionStatus.CONNECTED) {
+                    context.getString(R.string.notification_agent_activity, activity.working, activity.waiting)
+                } else {
+                    host
+                },
+            ).setContentIntent(openActivity())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
