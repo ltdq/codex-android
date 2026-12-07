@@ -15,7 +15,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Copy
-import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Send
@@ -40,8 +39,7 @@ internal fun ClientIcon(
             ClientGlyph.BACK -> MiuixIcons.Symbol.Back
             ClientGlyph.COPY -> MiuixIcons.Symbol.Copy
             ClientGlyph.MORE -> MiuixIcons.Symbol.More
-            ClientGlyph.DOWN -> MiuixIcons.Symbol.ExpandMore1
-            else -> null
+            ClientGlyph.DOWN, ClientGlyph.STOP -> null
         }
     if (symbol != null) {
         Icon(

@@ -6,12 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cy.codex.R
+import com.cy.codex.ui.ForegroundComposeHost
 import com.cy.codex.ui.theme.CodexTheme
 import org.junit.Rule
 import org.junit.Test
@@ -20,7 +21,10 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MarkdownReadingTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createEmptyComposeRule()
+
+    @get:Rule
+    val host = ForegroundComposeHost()
 
     @Test
     fun browsingAnEarlierPageWhileStreamingKeepsThePageUntilFollowingResumes() {
@@ -32,7 +36,7 @@ class MarkdownReadingTest {
         val finalCount = MarkdownParser.parse(appended).pages.size
         var message by mutableStateOf(first)
         var following by mutableStateOf(true)
-        compose.setContent {
+        host.setContent {
             CodexTheme(dynamicColor = false) {
                 CodexMarkdown(
                     message,

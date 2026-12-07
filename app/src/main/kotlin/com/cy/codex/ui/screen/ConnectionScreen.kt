@@ -1,9 +1,6 @@
 package com.cy.codex.ui.screen
 
-import android.content.Intent
-import android.net.Uri
 import android.provider.OpenableColumns
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,18 +32,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
 import com.cy.codex.remote.SshProfile
 import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
-import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.HostChallenge
 import com.cy.codex.state.RemoteServer
+import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.DigitsInputTransform
 import com.cy.codex.ui.component.PasswordOutputTransform
 import kotlinx.coroutines.CancellationException
@@ -59,7 +63,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
-import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -69,11 +73,16 @@ internal fun ConnectionScreen(
     actions: ClientActions,
     modifier: Modifier = Modifier,
     addServerRequested: Boolean = false,
-    onAddServerHandled: () -> Unit = {},
-    onServerSaved: () -> Unit = {},
+    onAddServerHandled: () -> Unit,
+    onServerSaved: () -> Unit,
     backdrop: Backdrop? = null,
-    onAddServerCancelled: () -> Unit = {},
+    onAddServerCancelled: () -> Unit,
+    section: SettingsSection = SettingsSection.Connections,
 ) {
+    if (section == SettingsSection.System) {
+        SystemSettingsScreen(modifier)
+        return
+    }
     var editing by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -90,108 +99,31 @@ internal fun ConnectionScreen(
         if (editingId == null) onAddServerCancelled()
     }
     if (editing) {
-        ServerEditor(
-            server = state.servers.find { it.id == editingId },
-            state = state,
-            actions = actions,
-            onCancel = cancelEditor,
-            onRemove = { deletingId = editingId },
-            onSaved = {
-                editing = false
-                onServerSaved()
-            },
-            modifier = modifier,
-        )
-    } else {
-        Column(
-            modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(stringResource(R.string.nav_connection), style = MiuixTheme.textStyles.title1)
-            Text(stringResource(R.string.servers_title), style = MiuixTheme.textStyles.title4)
-            if (state.servers.isEmpty()) {
-                Text(
-                    stringResource(R.string.servers_description),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-            state.servers.forEach { server ->
-                val active = state.activeServerId == server.id
-                val status = if (active) state.connection else ConnectionStatus.DISCONNECTED
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ArrowPreference(
-                        title = server.name,
-                        summary =
-                            stringResource(
-                                R.string.server_endpoint,
-                                server.profile.username,
-                                server.profile.host,
-                                server.profile.port,
-                            ),
-                        insideMargin = PaddingValues(vertical = 8.dp),
-                        onClick = {
-                            editingId = server.id
-                            editing = true
-                            actions.dismissError()
-                        },
-                    )
-                    Text(connectionLabel(status), style = MiuixTheme.textStyles.body2)
-                    if (status == ConnectionStatus.CONNECTED) {
-                        if (state.serverVersion.isNotBlank()) {
-                            Text(stringResource(R.string.connection_version, state.serverVersion))
-                        }
-                        if (state.account.isNotBlank()) {
-                            Text(stringResource(R.string.connection_account, state.account))
-                        }
-                    }
-                    when (status) {
-                        ConnectionStatus.CONNECTING, ConnectionStatus.VERIFYING_HOST -> {
-                            TextButton(text = stringResource(R.string.connection_cancel), onClick = actions::disconnect)
-                        }
-
-                        ConnectionStatus.CONNECTED -> {
-                            TextButton(text = stringResource(R.string.connection_disconnect), onClick = actions::disconnect)
-                        }
-
-                        ConnectionStatus.DISCONNECTED -> {
-                            Button(onClick = { actions.connectServer(server.id) }, enabled = !state.busy) {
-                                Text(stringResource(R.string.connection_connect))
-                            }
-                        }
-                    }
-                }
-            }
-            Button(
-                onClick = {
-                    editingId = null
-                    editing = true
-                    actions.dismissError()
+        key(editingId) {
+            ServerEditor(
+                server = state.servers.find { it.id == editingId },
+                state = state,
+                actions = actions,
+                onCancel = cancelEditor,
+                onRemove = { deletingId = editingId },
+                onSaved = {
+                    editing = false
+                    onServerSaved()
                 },
-                colors = ButtonDefaults.buttonColorsPrimary(),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.server_add)) }
-            Text(stringResource(R.string.server_system_settings), style = MiuixTheme.textStyles.title4)
-            val context = LocalContext.current
-            ArrowPreference(
-                title = stringResource(R.string.notification_settings),
-                summary = stringResource(R.string.notification_settings_summary),
-                onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                    )
-                },
-            )
-            ArrowPreference(
-                title = stringResource(R.string.network_settings),
-                summary = stringResource(R.string.network_settings_summary),
-                onClick = {
-                    context
-                        .startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
-                        )
-                },
+                modifier = modifier,
             )
         }
+    } else {
+        RemoteConnectionsScreen(
+            state = state,
+            actions = actions,
+            modifier = modifier,
+            onEdit = { id ->
+                editingId = id
+                editing = true
+                actions.dismissError()
+            },
+        )
     }
     state.servers.find { it.id == deletingId }?.let { server ->
         GlassDialog(
@@ -202,19 +134,17 @@ internal fun ConnectionScreen(
             summary = stringResource(R.string.server_remove_description),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
+                DialogAction(
+                    text = stringResource(R.string.server_remove),
                     onClick = {
                         actions.removeServer(server.id)
                         editing = false
                         deletingId = null
                     },
                     enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(stringResource(R.string.server_remove)) }
-                Button(
-                    onClick = { deletingId = null },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(stringResource(R.string.cancel)) }
+                    role = GlassDialogButtonRole.Destructive,
+                )
+                DialogAction(stringResource(R.string.cancel), onClick = { deletingId = null })
             }
         }
     }
@@ -275,6 +205,7 @@ private fun ServerEditor(
         onDispose { key?.fill(0) }
     }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val keyLauncher =
@@ -353,13 +284,15 @@ private fun ServerEditor(
         ) {
             Text(
                 stringResource(if (server == null) R.string.server_add else R.string.server_edit_title),
-                style = MiuixTheme.textStyles.title1,
+                modifier = Modifier.semantics { heading() },
+                style = MiuixTheme.textStyles.title2,
             )
             TextField(
                 state = name,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled,
                 label = stringResource(R.string.server_name),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 lineLimits = TextFieldLineLimits.SingleLine,
             )
             TextField(
@@ -367,7 +300,7 @@ private fun ServerEditor(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled,
                 label = stringResource(R.string.connection_host),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 lineLimits = TextFieldLineLimits.SingleLine,
             )
             TextField(
@@ -375,6 +308,7 @@ private fun ServerEditor(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled,
                 label = stringResource(R.string.connection_user),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 lineLimits = TextFieldLineLimits.SingleLine,
             )
             WindowDropdownPreference(
@@ -439,7 +373,7 @@ private fun ServerEditor(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = enabled,
                     label = stringResource(R.string.connection_port),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                     lineLimits = TextFieldLineLimits.SingleLine,
                     inputTransformation = DigitsInputTransform(5),
                 )
@@ -448,12 +382,20 @@ private fun ServerEditor(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = enabled,
                     label = stringResource(R.string.connection_command),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     lineLimits = TextFieldLineLimits.SingleLine,
                 )
             }
-            if (submitted && problem != null) Text(stringResource(problem), color = MiuixTheme.colorScheme.error)
+            if (submitted && problem != null) {
+                Text(
+                    stringResource(problem),
+                    color = MiuixTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Button(
                 onClick = {
+                    focusManager.clearFocus()
                     submitted = true
                     if (problem == null) {
                         pendingRevision = state.serverSaveRevision
@@ -509,25 +451,12 @@ internal fun HostKeyDialog(
                     style = MiuixTheme.textStyles.body2,
                 )
             }
-            Button(
+            DialogAction(
+                text = stringResource(if (challenge.changed) R.string.server_host_replace else R.string.host_trust),
                 onClick = actions::trustHost,
-                colors = ButtonDefaults.buttonColorsPrimary(),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(if (challenge.changed) R.string.server_host_replace else R.string.host_trust)) }
-            Button(onClick = actions::rejectHost, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.cancel))
-            }
+                role = GlassDialogButtonRole.Primary,
+            )
+            DialogAction(stringResource(R.string.cancel), onClick = actions::rejectHost)
         }
     }
 }
-
-@Composable
-private fun connectionLabel(status: ConnectionStatus): String =
-    stringResource(
-        when (status) {
-            ConnectionStatus.DISCONNECTED -> R.string.connection_disconnected
-            ConnectionStatus.CONNECTING -> R.string.connection_connecting
-            ConnectionStatus.VERIFYING_HOST -> R.string.connection_verifying
-            ConnectionStatus.CONNECTED -> R.string.connection_connected
-        },
-    )

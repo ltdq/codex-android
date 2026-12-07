@@ -5,25 +5,24 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,10 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
 import com.cy.codex.state.ClientActions
@@ -48,9 +50,10 @@ import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
+import com.cy.codex.ui.component.CodexLogo
 import com.cy.codex.ui.component.NavigationLogo
-import com.cy.codex.ui.styles.LocalNavigationContentStart
 import com.cy.codex.ui.styles.Navigation
+import com.cy.codex.ui.styles.NavigationMenuItem
 import com.cy.codex.ui.styles.shellSurfaceTones
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -61,16 +64,17 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Messages
 import top.yukonga.miuix.kmp.icon.symbol.Settings
-import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private enum class Destination { Chats, Settings }
 
 @Composable
 fun MainScreen(
@@ -78,80 +82,57 @@ fun MainScreen(
     actions: ClientActions,
     modifier: Modifier = Modifier,
 ) {
-    var connectionDetail by rememberSaveable { mutableStateOf(false) }
-    var connectionPage by rememberSaveable { mutableStateOf(false) }
+    var destination by rememberSaveable { mutableStateOf(Destination.Chats) }
+    var section by rememberSaveable { mutableStateOf(SettingsSection.Connections) }
+    var compactMenu by rememberSaveable { mutableStateOf(state.selectedThreadId == null && state.projects.isNotEmpty()) }
+    var dockedMenu by rememberSaveable { mutableStateOf(true) }
+    var showOverview by rememberSaveable { mutableStateOf(false) }
     var sessionDialog by rememberSaveable { mutableStateOf(false) }
     var createProjectOnly by rememberSaveable { mutableStateOf(false) }
     var addingServerForSession by rememberSaveable { mutableStateOf(false) }
-    var showRequests by rememberSaveable { mutableStateOf(false) }
     var addServerRequested by rememberSaveable { mutableStateOf(false) }
-    var listVisible by rememberSaveable { mutableStateOf(true) }
-    var detailPage by rememberSaveable { mutableStateOf(state.selectedThreadId != null) }
+    var showRequests by rememberSaveable { mutableStateOf(false) }
     val query = rememberTextFieldState()
     val listState = rememberLazyListState()
-    var observedThreadId by rememberSaveable { mutableStateOf(state.selectedThreadId) }
-    var observedServerId by rememberSaveable { mutableStateOf(state.activeServerId) }
-    LaunchedEffect(state.activeServerId, state.selectedThreadId) {
-        if (state.selectedThreadId != observedThreadId || state.activeServerId != observedServerId) {
-            detailPage = state.selectedThreadId != null
-            if (detailPage) {
-                connectionPage = false
-                connectionDetail = false
-            }
-            observedThreadId = state.selectedThreadId
-            observedServerId = state.activeServerId
-        }
-    }
+    val pageState = rememberSaveableStateHolder()
+    val dialogBackdrop = rememberLayerBackdrop()
     val threadLabel = stringResource(R.string.nav_threads)
-    val connectionLabel = stringResource(R.string.nav_connection)
-    val returnToBrowser = {
-        if (addingServerForSession) {
-            addingServerForSession = false
-            sessionDialog = state.servers.isNotEmpty()
-        }
-        addServerRequested = false
-        detailPage = false
-        connectionPage = false
-        connectionDetail = false
-    }
+    val settingsLabel = stringResource(R.string.nav_settings)
+    val visibleThreadId = if (destination == Destination.Chats && !showOverview) state.selectedThreadId else null
 
-    fun openConnectionSettings(addServer: Boolean) {
-        connectionDetail = !listVisible
-        connectionPage = true
-        addServerRequested = addServer
-    }
-
-    val addServerForProject = {
+    fun addServerForProject() {
         sessionDialog = false
         addingServerForSession = true
-        openConnectionSettings(addServer = true)
+        destination = Destination.Settings
+        section = SettingsSection.Connections
+        addServerRequested = true
+        compactMenu = false
     }
 
     fun openProjectPicker(projectOnly: Boolean) {
         createProjectOnly = projectOnly
         if (state.servers.isEmpty()) addServerForProject() else sessionDialog = true
     }
-    val startSession = { openProjectPicker(projectOnly = false) }
+
+    fun returnToPicker() {
+        if (addingServerForSession) {
+            addingServerForSession = false
+            destination = Destination.Chats
+            sessionDialog = state.servers.isNotEmpty()
+            compactMenu = true
+        }
+    }
+
+    fun openChat() {
+        destination = Destination.Chats
+        showOverview = false
+        compactMenu = false
+    }
+
     val conversationActions =
         object : ClientActions by actions {
-            override fun newThread() = startSession()
+            override fun newThread() = openProjectPicker(false)
         }
-    // Dialogs sample the whole shell; the recording layer sits below every overlay host.
-    val dialogBackdrop = rememberLayerBackdrop()
-    val connectionScreen: @Composable (Modifier) -> Unit = { screenModifier ->
-        ConnectionScreen(
-            state = state,
-            actions = actions,
-            modifier = screenModifier,
-            addServerRequested = addServerRequested,
-            onAddServerHandled = { addServerRequested = false },
-            onAddServerCancelled = { if (addingServerForSession) returnToBrowser() },
-            onServerSaved = {
-                if (addingServerForSession) returnToBrowser()
-            },
-            backdrop = dialogBackdrop,
-        )
-    }
     val notices: @Composable () -> Unit = {
         ClientNotices(state, actions, showReconnect = false)
         if (state.approvals.isNotEmpty()) {
@@ -160,232 +141,134 @@ fun MainScreen(
             }
         }
     }
-    val listStateHolder = rememberSaveableStateHolder()
-    val threadList: @Composable (onNavigate: () -> Unit) -> Unit = { onNavigate ->
-        listStateHolder.SaveableStateProvider("thread-list") {
-            ProjectThreadList(
-                state = state,
-                actions = actions,
-                query = query,
-                listState = listState,
-                onNewThread = {
-                    onNavigate()
-                    startSession()
-                },
-                onNewProject = {
-                    onNavigate()
-                    openProjectPicker(projectOnly = true)
-                },
-                onNewProjectThread = { project ->
-                    onNavigate()
-                    actions.createProject(project.serverId, project.name, project.cwd, startThread = true)
-                },
-                onSelect = { projectId, threadId ->
-                    onNavigate()
-                    actions.selectProjectThread(projectId, threadId)
-                    connectionPage = false
-                    connectionDetail = false
-                    detailPage = state.selectedProjectId == projectId && state.selectedThreadId == threadId
-                },
-            )
-        }
-    }
-    BoxWithConstraints(modifier.fillMaxSize().imePadding()) {
-        val compact = maxWidth < 760.dp
-        BackHandler((compact && detailPage) || connectionPage) {
-            returnToBrowser()
-        }
-        Box(Modifier.fillMaxSize().layerBackdrop(dialogBackdrop)) {
-            if (compact && connectionPage && connectionDetail) {
-                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    IconAction(ClientGlyph.BACK, stringResource(R.string.conversation_back), onClick = returnToBrowser)
-                    notices()
-                    connectionScreen(Modifier.weight(1f))
-                }
-            } else if (compact && detailPage && !connectionPage) {
-                Conversation(
-                    state = state,
-                    actions = conversationActions,
-                    onBack = returnToBrowser,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                // The page fills the window as the background; the rail and list float over it.
-                Navigation(
-                    listVisible = listVisible,
-                    pageVisible = !compact,
-                    header = {
-                        NavigationLogo(
-                            expanded = listVisible,
-                            onClick = { listVisible = !listVisible },
-                        )
-                    },
-                    topItems = {
-                        item(
-                            "threads",
-                            selected = !connectionPage,
-                            onClick = returnToBrowser,
-                            contentDescription = threadLabel,
-                        ) {
-                            Icon(
-                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Messages),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    },
-                    bottomItems = {
-                        item(
-                            "connection",
-                            selected = connectionPage,
-                            onClick = { openConnectionSettings(addServer = false) },
-                            contentDescription = connectionLabel,
-                        ) {
-                            Icon(
-                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Settings),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    },
-                    previewCard = { destination, dismiss ->
-                        if (destination == "connection") {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                                ArrowPreference(
-                                    title = stringResource(R.string.nav_connection),
-                                    onClick = {
-                                        dismiss()
-                                        openConnectionSettings(addServer = false)
-                                    },
-                                )
-                                ArrowPreference(
-                                    title = stringResource(R.string.server_add),
-                                    onClick = {
-                                        dismiss()
-                                        openConnectionSettings(addServer = true)
-                                    },
-                                )
-                            }
-                        } else {
-                            threadList(dismiss)
-                        }
-                    },
-                    listCard = {
-                        if (compact) {
-                            Column(Modifier.fillMaxSize()) {
-                                notices()
-                                Box(Modifier.weight(1f)) {
-                                    if (connectionPage) {
-                                        connectionScreen(Modifier)
-                                    } else {
-                                        threadList {}
-                                    }
-                                }
-                            }
-                        } else {
-                            threadList {}
-                        }
-                    },
-                ) { shellBackdrop ->
-                    when {
-                        connectionPage -> {
-                            ShellPage(shellBackdrop) {
-                                Column(Modifier.fillMaxSize()) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .windowInsetsPadding(
-                                                WindowInsets.safeDrawing.only(
-                                                    WindowInsetsSides.Top +
-                                                        WindowInsetsSides.Horizontal,
-                                                ),
-                                            ).padding(start = LocalNavigationContentStart.current),
-                                    ) { notices() }
-                                    connectionScreen(
-                                        Modifier
-                                            .weight(1f)
-                                            .windowInsetsPadding(
-                                                WindowInsets.safeDrawing.only(
-                                                    WindowInsetsSides.Bottom +
-                                                        WindowInsetsSides.Horizontal,
-                                                ),
-                                            ).padding(start = LocalNavigationContentStart.current),
-                                    )
-                                }
-                            }
-                        }
 
-                        detailPage -> {
-                            Conversation(
+    BoxWithConstraints(
+        modifier
+            .fillMaxSize()
+            .layerBackdrop(dialogBackdrop)
+            .background(shellSurfaceTones().background)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding(),
+    ) {
+        val compact = maxWidth < 720.dp
+        val menuVisible = if (compact) compactMenu else dockedMenu
+
+        fun showMenu(target: Destination) {
+            if (destination != target) {
+                addingServerForSession = false
+                addServerRequested = false
+            }
+            destination = target
+            if (compact) compactMenu = true else dockedMenu = true
+        }
+
+        fun backToChats() {
+            showOverview = true
+            showMenu(Destination.Chats)
+        }
+
+        BackHandler(destination == Destination.Settings || (!compact && visibleThreadId != null) || (compact && !menuVisible)) {
+            when {
+                compact && !menuVisible -> compactMenu = true
+                destination == Destination.Settings -> showMenu(Destination.Chats)
+                else -> backToChats()
+            }
+        }
+
+        val menu: @Composable (Destination, () -> Unit) -> Unit = { target, dismiss ->
+            when (target) {
+                Destination.Chats -> {
+                    pageState.SaveableStateProvider("workspace-menu") {
+                        Column(Modifier.fillMaxSize().testTag("workspace-menu")) {
+                            if (compact && compactMenu) notices()
+                            ProjectThreadList(
                                 state = state,
-                                actions = conversationActions,
-                                onBack = returnToBrowser,
-                                modifier = Modifier.fillMaxSize(),
-                                backdrop = shellBackdrop,
+                                actions = actions,
+                                query = query,
+                                listState = listState,
+                                showSetupAction = compact,
+                                visibleThreadId = visibleThreadId,
+                                onNewThread = {
+                                    dismiss()
+                                    openProjectPicker(false)
+                                },
+                                onNewProject = {
+                                    dismiss()
+                                    openProjectPicker(true)
+                                },
+                                onNewProjectThread = { project ->
+                                    dismiss()
+                                    openChat()
+                                    actions.createProject(project.serverId, project.name, project.cwd, startThread = true)
+                                },
+                                onSelect = { projectId, threadId ->
+                                    dismiss()
+                                    openChat()
+                                    actions.selectProjectThread(projectId, threadId)
+                                },
                             )
                         }
+                    }
+                }
 
-                        else -> {
-                            ShellPage(shellBackdrop) {
-                                Column(Modifier.fillMaxSize()) {
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .windowInsetsPadding(
-                                                WindowInsets.safeDrawing.only(
-                                                    WindowInsetsSides.Top +
-                                                        WindowInsetsSides.Horizontal,
-                                                ),
-                                            ).padding(start = LocalNavigationContentStart.current),
-                                    ) { notices() }
-                                    Column(
-                                        modifier =
-                                            Modifier
-                                                .weight(1f)
-                                                .fillMaxWidth()
-                                                .windowInsetsPadding(
-                                                    WindowInsets.safeDrawing.only(
-                                                        WindowInsetsSides.Bottom +
-                                                            WindowInsetsSides.Horizontal,
-                                                    ),
-                                                ).padding(start = LocalNavigationContentStart.current)
-                                                .padding(24.dp),
-                                        verticalArrangement = Arrangement.Center,
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        val needsServer = state.servers.isEmpty()
-                                        val needsProject = state.projects.isEmpty()
-                                        Text(
-                                            stringResource(if (needsProject) R.string.home_first_project else R.string.home_new_chat),
-                                            style = MiuixTheme.textStyles.title2,
-                                        )
-                                        if (needsProject) {
-                                            Spacer(Modifier.height(8.dp))
-                                            Text(
-                                                stringResource(
-                                                    if (needsServer) R.string.home_first_connection else R.string.home_project_directory,
-                                                ),
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            )
-                                        }
-                                        Spacer(Modifier.height(16.dp))
-                                        Button(
-                                            onClick = { openProjectPicker(projectOnly = needsProject && !needsServer) },
-                                            enabled = !state.busy,
-                                            colors = ButtonDefaults.buttonColorsPrimary(),
-                                        ) {
-                                            Text(
-                                                stringResource(
-                                                    when {
-                                                        needsServer -> R.string.server_add
-                                                        needsProject -> R.string.workspace_add
-                                                        else -> R.string.thread_new
-                                                    },
-                                                ),
-                                            )
-                                        }
-                                    }
-                                }
+                Destination.Settings -> {
+                    SettingsMenu(section) { selected ->
+                        dismiss()
+                        destination = Destination.Settings
+                        section = selected
+                        if (selected != SettingsSection.Connections) addingServerForSession = false
+                        compactMenu = false
+                    }
+                }
+            }
+        }
+        Navigation(
+            singlePane = compact,
+            listVisible = menuVisible,
+            windowInsets = WindowInsets(0),
+            header = {
+                NavigationLogo(expanded = menuVisible) {
+                    if (compact) compactMenu = !compactMenu else dockedMenu = !dockedMenu
+                }
+            },
+            topItems = {
+                item(Destination.Chats, destination == Destination.Chats, { showMenu(Destination.Chats) }, threadLabel) {
+                    Icon(rememberSymbolPainter(MiuixIcons.Symbol.Messages), contentDescription = null, modifier = Modifier.fillMaxSize())
+                }
+            },
+            bottomItems = {
+                item(Destination.Settings, destination == Destination.Settings, { showMenu(Destination.Settings) }, settingsLabel) {
+                    Icon(rememberSymbolPainter(MiuixIcons.Symbol.Settings), contentDescription = null, modifier = Modifier.fillMaxSize())
+                }
+            },
+            listCard = { menu(destination) {} },
+            previewCard = if (compact) null else { target, dismiss -> menu(target as Destination, dismiss) },
+        ) {
+            Box(Modifier.fillMaxSize().testTag("shell-body")) {
+                if (visibleThreadId != null) {
+                    pageState.SaveableStateProvider("conversation") {
+                        Conversation(state, conversationActions, onBack = ::backToChats)
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        notices()
+                        if (destination == Destination.Settings) {
+                            pageState.SaveableStateProvider(section) {
+                                ConnectionScreen(
+                                    state = state,
+                                    actions = actions,
+                                    modifier = Modifier.weight(1f),
+                                    section = section,
+                                    addServerRequested = addServerRequested,
+                                    onAddServerHandled = { addServerRequested = false },
+                                    onAddServerCancelled = ::returnToPicker,
+                                    onServerSaved = ::returnToPicker,
+                                    backdrop = dialogBackdrop,
+                                )
+                            }
+                        } else {
+                            WorkspaceHome(state, Modifier.weight(1f)) {
+                                openProjectPicker(projectOnly = state.projects.isEmpty() && state.servers.isNotEmpty())
                             }
                         }
                     }
@@ -402,10 +285,15 @@ fun MainScreen(
             onDismiss = { sessionDialog = false },
             onCreated = {
                 sessionDialog = false
-                connectionPage = false
-                connectionDetail = false
+                if (createProjectOnly) {
+                    destination = Destination.Chats
+                    compactMenu = true
+                    dockedMenu = true
+                } else {
+                    openChat()
+                }
             },
-            onAddServer = addServerForProject,
+            onAddServer = ::addServerForProject,
             backdrop = dialogBackdrop,
         )
     }
@@ -422,20 +310,80 @@ fun MainScreen(
     state.hostChallenge?.let { HostKeyDialog(it, actions, dialogBackdrop) }
 }
 
-/**
- * Full-window page background. Pages that own a recorded layer (the conversation) record it
- * themselves; plain pages record here so the floating cards still sample real content.
- */
 @Composable
-private fun ShellPage(
-    backdrop: LayerBackdrop,
-    content: @Composable BoxScope.() -> Unit,
+private fun SettingsMenu(
+    section: SettingsSection,
+    onSelect: (SettingsSection) -> Unit,
 ) {
-    val background = shellSurfaceTones().background
-    Box(
-        modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).background(background),
-        content = content,
-    )
+    Column(
+        Modifier
+            .fillMaxSize()
+            .testTag("settings-menu")
+            .verticalScroll(rememberScrollState())
+            .selectableGroup()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            stringResource(R.string.nav_settings),
+            modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 12.dp).semantics { heading() },
+            style = MiuixTheme.textStyles.title3,
+        )
+        SettingsSection.entries.forEach { entry ->
+            val symbol = if (entry == SettingsSection.Connections) MiuixIcons.Symbol.Computer else MiuixIcons.Symbol.Settings
+            NavigationMenuItem(
+                title = stringResource(entry.title),
+                selected = entry == section,
+                onClick = { onSelect(entry) },
+                modifier = Modifier.testTag("settings-${entry.name}"),
+                icon = {
+                    Icon(rememberSymbolPainter(symbol), contentDescription = null, modifier = Modifier.size(20.dp))
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceHome(
+    state: ClientState,
+    modifier: Modifier,
+    onStart: () -> Unit,
+) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CodexLogo(Modifier.size(48.dp))
+            val needsServer = state.servers.isEmpty()
+            val needsProject = state.projects.isEmpty()
+            Text(
+                stringResource(if (needsProject) R.string.home_first_project else R.string.home_new_chat),
+                style = MiuixTheme.textStyles.title2,
+                textAlign = TextAlign.Center,
+            )
+            if (needsProject) {
+                Text(
+                    stringResource(if (needsServer) R.string.home_first_connection else R.string.home_project_directory),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Button(onClick = onStart, enabled = !state.busy, colors = ButtonDefaults.buttonColorsPrimary()) {
+                Text(
+                    stringResource(
+                        when {
+                            needsServer -> R.string.server_add
+                            needsProject -> R.string.workspace_add
+                            else -> R.string.thread_new
+                        },
+                    ),
+                )
+            }
+        }
+    }
 }
 
 @Composable

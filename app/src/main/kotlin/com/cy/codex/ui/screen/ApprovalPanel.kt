@@ -26,10 +26,11 @@ import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.PendingApproval
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import com.cy.codex.ui.component.DialogAction
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassCard
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -90,40 +91,45 @@ internal fun ApprovalPanel(
             }
         }
         if (approval.details.isNotBlank()) {
-            Button(onClick = { details = !details }) {
-                Text(stringResource(if (details) R.string.approval_hide_request_details else R.string.approval_request_details))
-            }
+            DialogAction(
+                stringResource(if (details) R.string.approval_hide_request_details else R.string.approval_request_details),
+                onClick = { details = !details },
+            )
             if (details) SelectionContainer { Text(approval.details, style = MiuixTheme.textStyles.body2) }
         }
         approval.questions.forEach { question ->
             Text(question.question)
-            question.options.forEach { option ->
-                RadioButtonPreference(
-                    title = option.label,
-                    summary = option.description.ifBlank { null },
-                    selected = customAnswers[question.id] != true && answers[question.id] == option.label,
-                    enabled = enabled,
-                    onClick = {
-                        customAnswers[question.id] = false
-                        answers[question.id] = option.label
-                    },
-                )
-            }
-            if (question.options.isNotEmpty() && question.allowsOther) {
-                RadioButtonPreference(
-                    title = stringResource(R.string.approval_other_answer),
-                    selected = customAnswers[question.id] == true,
-                    enabled = enabled,
-                    onClick = {
-                        if (customAnswers[question.id] != true) answers.remove(question.id)
-                        customAnswers[question.id] = true
-                    },
-                )
+            if (question.options.isNotEmpty()) {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    question.options.forEach { option ->
+                        RadioButtonPreference(
+                            title = option.label,
+                            summary = option.description.ifBlank { null },
+                            selected = customAnswers[question.id] != true && answers[question.id] == option.label,
+                            enabled = enabled,
+                            onClick = {
+                                customAnswers[question.id] = false
+                                answers[question.id] = option.label
+                            },
+                        )
+                    }
+                    if (question.allowsOther) {
+                        RadioButtonPreference(
+                            title = stringResource(R.string.approval_other_answer),
+                            selected = customAnswers[question.id] == true,
+                            enabled = enabled,
+                            onClick = {
+                                if (customAnswers[question.id] != true) answers.remove(question.id)
+                                customAnswers[question.id] = true
+                            },
+                        )
+                    }
+                }
             }
             if (question.options.isEmpty() || customAnswers[question.id] == true) {
                 key(approval.id, question.id) {
                     @Suppress("DEPRECATION")
-                    TextField(
+                    GlassTextField(
                         value = answers[question.id].orEmpty(),
                         onValueChange = { answers[question.id] = it },
                         label = question.header.ifBlank { stringResource(R.string.approval_answer) },
@@ -141,24 +147,21 @@ internal fun ApprovalPanel(
             }
         }
         if (approval.questions.isNotEmpty()) {
-            Button(
+            DialogAction(
+                text = stringResource(R.string.approval_submit),
                 onClick = {
                     submitting = true
                     actions.answer(approval.id, answers.toMap())
                 },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColorsPrimary(),
+                role = GlassDialogButtonRole.Primary,
                 enabled = enabled && approval.questions.all { !answers[it.id].isNullOrBlank() },
-            ) { Text(stringResource(R.string.approval_submit)) }
+            )
         } else {
             // Stack actions to keep every server-offered decision reachable in narrow windows.
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 approval.decisions.forEach { decision ->
-                    Button(onClick = {
-                        submitting = true
-                        actions.approval(approval.id, decision)
-                    }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                        Text(
+                    DialogAction(
+                        text =
                             when (decision) {
                                 "accept" -> stringResource(R.string.approval_accept)
                                 "acceptForSession" -> stringResource(R.string.approval_accept_session)
@@ -166,8 +169,12 @@ internal fun ApprovalPanel(
                                 "cancel" -> stringResource(R.string.approval_cancel)
                                 else -> approval.decisionLabels[decision] ?: decision
                             },
-                        )
-                    }
+                        onClick = {
+                            submitting = true
+                            actions.approval(approval.id, decision)
+                        },
+                        enabled = enabled,
+                    )
                 }
             }
         }

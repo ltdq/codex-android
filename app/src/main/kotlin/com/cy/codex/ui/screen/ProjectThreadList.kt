@@ -5,18 +5,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,9 +25,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
 import com.cy.codex.state.ClientActions
@@ -37,19 +45,26 @@ import com.cy.codex.state.ProjectWorkspace
 import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.TabRow
+import com.cy.codex.ui.styles.NavigationMenuItem
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.SearchClearButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun ProjectThreadList(
     state: ClientState,
+    visibleThreadId: String?,
     actions: ClientActions,
     query: TextFieldState,
     listState: LazyListState,
@@ -57,9 +72,13 @@ internal fun ProjectThreadList(
     onNewProject: () -> Unit,
     onNewProjectThread: (ProjectWorkspace) -> Unit,
     onSelect: (String, String) -> Unit,
+    showSetupAction: Boolean = true,
 ) {
     var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var flat by rememberSaveable { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(query.text.isNotEmpty()) }
+    var projectsOpen by rememberSaveable { mutableStateOf(true) }
+    var recentOpen by rememberSaveable { mutableStateOf(true) }
+    var showAll by rememberSaveable { mutableStateOf(listOf<String>()) }
     val connected = state.connection == ConnectionStatus.CONNECTED
     val term = query.text.trim().toString()
     val groups =
@@ -80,120 +99,164 @@ internal fun ProjectThreadList(
                 if (matchesProject || threads.isNotEmpty()) Triple(project, server, threads) else null
             }
         }
-    val row: @Composable (ThreadSummary, String, String?) -> Unit = { thread, projectId, location ->
-        ProjectThreadRow(
-            thread = thread,
-            selected = thread.serverId == state.activeServerId && thread.id == state.selectedThreadId,
+    val locations = remember(groups) { groups.associateBy { it.first.serverId to it.first.cwd } }
+    val recent = remember(state.threads, locations) { state.threads.filter { (it.serverId to it.cwd) in locations } }
+    val searchingByText = term.isNotEmpty()
+    val searchLabel = stringResource(R.string.thread_search)
+    val row: @Composable (ThreadSummary, ProjectWorkspace, Boolean) -> Unit = { thread, project, inProject ->
+        val selected = thread.serverId == state.activeServerId && thread.id == visibleThreadId
+        val status =
+            thread.status.takeIf {
+                connected && thread.serverId == state.activeServerId && it.isNotBlank() && it != "idle" &&
+                    it != "notLoaded"
+            }
+        NavigationMenuItem(
+            title = thread.title.ifBlank { thread.preview.ifBlank { stringResource(R.string.thread_untitled) } },
+            summary =
+                when {
+                    status != null -> statusLabel(status)
+                    searchingByText && thread.preview.contains(term, ignoreCase = true) -> thread.preview
+                    !inProject -> project.name
+                    else -> null
+                },
+            selected = selected,
             enabled = !state.busy,
-            live = connected && thread.serverId == state.activeServerId,
-            location = location,
-            onClick = { onSelect(projectId, thread.id) },
+            modifier =
+                Modifier
+                    .padding(start = if (inProject) 20.dp else 0.dp)
+                    .testTag("${if (inProject) "project" else "recent"}-chat/${thread.serverId}/${thread.id}"),
+            onClick = { onSelect(project.id, thread.id) },
         )
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        state = listState,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "header") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.nav_threads), style = MiuixTheme.textStyles.title3, modifier = Modifier.weight(1f))
-                if (connected) {
-                    IconAction(ClientGlyph.REFRESH, stringResource(R.string.thread_refresh), !state.busy, actions::refresh)
-                }
-            }
-        }
-        if (state.projects.isEmpty()) {
-            item(key = "get-started") {
-                val needsServer = state.servers.isEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        stringResource(if (needsServer) R.string.workspace_need_server else R.string.workspace_empty),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    Button(
-                        onClick = if (needsServer) onNewThread else onNewProject,
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(if (needsServer) R.string.server_add else R.string.workspace_add))
-                    }
-                }
-            }
-            return@LazyColumn
-        }
-        item(key = "new-chat") {
-            Button(
-                onClick = onNewThread,
-                colors = ButtonDefaults.buttonColorsPrimary(),
-                modifier = Modifier.fillMaxWidth(),
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.app_name),
+                style = MiuixTheme.textStyles.title4,
+                modifier = Modifier.weight(1f).padding(start = 8.dp).semantics { heading() },
+            )
+            if (connected) IconAction(ClientGlyph.REFRESH, stringResource(R.string.thread_refresh), !state.busy, actions::refresh)
+            IconButton(
+                onClick = {
+                    searching = !searching
+                    if (!searching) query.edit { replace(0, length, "") }
+                },
+                modifier = Modifier.size(48.dp).semantics { contentDescription = searchLabel },
             ) {
-                ClientIcon(ClientGlyph.PLUS, Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.thread_new))
+                Icon(rememberSymbolPainter(MiuixIcons.Symbol.Search), contentDescription = null, modifier = Modifier.size(20.dp))
             }
         }
-        item(key = "search") {
-            TextField(
+        BasicComponent(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            startAction = {
+                Icon(
+                    rememberSymbolPainter(MiuixIcons.Symbol.Edit),
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 8.dp).size(20.dp),
+                )
+            },
+            onClick = onNewThread,
+            enabled = !state.busy,
+            role = Role.Button,
+        ) {
+            Text(stringResource(R.string.thread_new), style = MiuixTheme.textStyles.body2)
+        }
+        if (searching) {
+            val focus = remember { FocusRequester() }
+            GlassTextField(
                 state = query,
-                modifier = Modifier.fillMaxWidth(),
-                label = stringResource(R.string.thread_search),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                insideMargin = DpSize(12.dp, 8.dp),
+                label = searchLabel,
+                useLabelAsPlaceholder = true,
+                trailingIcon =
+                    if (query.text.isNotEmpty()) {
+                        {
+                            SearchClearButton(
+                                onClick = { query.edit { replace(0, length, "") } },
+                                modifier = Modifier.size(48.dp),
+                                contentDescription = stringResource(R.string.workspace_clear_search),
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 lineLimits = TextFieldLineLimits.SingleLine,
             )
+            LaunchedEffect(Unit) { focus.requestFocus() }
         }
-        item(key = "grouping") {
-            TabRow(
-                tabs = listOf(stringResource(R.string.workspace_projects), stringResource(R.string.workspace_all_chats)),
-                selectedTabIndex = if (flat) 1 else 0,
-                onTabSelected = { flat = it == 1 },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (!flat) {
-            item(key = "add-project") {
-                TextButton(text = stringResource(R.string.workspace_add), onClick = onNewProject, modifier = Modifier.fillMaxWidth())
-            }
-            if (groups.isEmpty()) {
-                item {
-                    Text(
-                        stringResource(R.string.thread_no_match),
-                        modifier = Modifier.padding(8.dp),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 8.dp),
+        ) {
+            item(key = "projects-heading") {
+                SectionHeader(
+                    title = stringResource(R.string.workspace_projects),
+                    open = projectsOpen || searchingByText,
+                    onToggle = if (searchingByText) null else ({ projectsOpen = !projectsOpen }),
+                ) {
+                    IconAction(ClientGlyph.PLUS, stringResource(R.string.workspace_add), !state.busy, onNewProject)
                 }
             }
-            groups.forEach { [project, server, threads] ->
-                val expanded = project.id !in collapsed || term.isNotBlank()
-                item(key = "project:${project.id}") {
-                    Card(modifier = Modifier.fillMaxWidth(), cornerRadius = 12.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (projectsOpen || searchingByText) {
+                if (groups.isEmpty()) {
+                    item(key = "empty-projects") {
+                        MenuNote(
+                            stringResource(
+                                when {
+                                    searchingByText -> R.string.thread_no_match
+                                    showSetupAction && state.servers.isEmpty() -> R.string.workspace_need_server
+                                    showSetupAction -> R.string.workspace_empty
+                                    else -> R.string.workspace_no_projects
+                                },
+                            ),
+                        )
+                    }
+                }
+                groups.forEach { group ->
+                    val project = group.first
+                    val server = group.second
+                    val threads = group.third
+                    val open = project.id !in collapsed || searchingByText
+                    item(key = "project:${project.id}") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             val toggleLabel =
-                                stringResource(if (expanded) R.string.workspace_collapse else R.string.workspace_expand, project.name)
+                                stringResource(if (open) R.string.workspace_collapse else R.string.workspace_expand, project.name)
                             Row(
-                                modifier =
-                                    Modifier
-                                        .weight(1f)
-                                        .clickable(
-                                            enabled = term.isBlank(),
-                                            onClickLabel = toggleLabel,
-                                        ) { collapsed = if (expanded) collapsed + project.id else collapsed - project.id }
-                                        .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
+                                Modifier
+                                    .weight(1f)
+                                    .squircleClip(12.dp)
+                                    .clickable(enabled = !searchingByText, role = Role.Button, onClickLabel = toggleLabel) {
+                                        collapsed = if (open) collapsed + project.id else collapsed - project.id
+                                    }.heightIn(min = 48.dp)
+                                    .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (term.isBlank()) {
-                                    ClientIcon(ClientGlyph.DOWN, Modifier.size(18.dp).rotate(if (expanded) 0f else -90f))
-                                    Spacer(Modifier.width(4.dp))
-                                }
+                                Icon(
+                                    rememberSymbolPainter(MiuixIcons.Symbol.Folder),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
                                 Column {
-                                    Text(project.name, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        stringResource(R.string.workspace_location, server.name, project.cwd),
-                                        maxLines = 2,
+                                        project.name,
+                                        style = MiuixTheme.textStyles.body2,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        style = MiuixTheme.textStyles.footnote2,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
+                                    if (state.servers.size > 1 || searchingByText) {
+                                        Text(
+                                            stringResource(R.string.workspace_location, server.name, project.cwd),
+                                            style = MiuixTheme.textStyles.footnote2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                             IconAction(ClientGlyph.PLUS, stringResource(R.string.workspace_new_chat_in, project.name), !state.busy) {
@@ -201,111 +264,101 @@ internal fun ProjectThreadList(
                             }
                         }
                     }
-                }
-                if (expanded) {
-                    if (!connected || state.activeServerId != server.id) {
-                        item(key = "connect:${project.id}") {
+                    if (!open) return@forEach
+                    val online = connected && state.activeServerId == server.id
+                    if (online && threads.isEmpty()) {
+                        item(key = "empty:${project.id}") { MenuNote(stringResource(R.string.thread_empty)) }
+                    }
+                    val allVisible = searchingByText || project.id in showAll
+                    items(if (allVisible) threads else threads.take(5), key = { "project:${project.id}/${it.id}" }) {
+                        row(it, project, true)
+                    }
+                    if (threads.size > 5 && !searchingByText) {
+                        item(key = "more:${project.id}") {
                             TextButton(
-                                text = stringResource(R.string.workspace_connect_load, server.name),
-                                enabled = !state.busy,
-                                onClick = { actions.openProject(project.id) },
-                            )
-                        }
-                    } else if (threads.isEmpty()) {
-                        item(key = "empty:${project.id}") {
-                            Text(
-                                stringResource(R.string.thread_empty),
-                                Modifier.padding(start = 16.dp, bottom = 4.dp),
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                text = stringResource(if (allVisible) R.string.workspace_show_less else R.string.workspace_show_more),
+                                onClick = { showAll = if (allVisible) showAll - project.id else showAll + project.id },
+                                modifier = Modifier.padding(start = 20.dp),
                             )
                         }
                     }
-                    items(threads, key = { "thread:${it.serverId}:${it.id}" }) { thread ->
-                        row(thread, project.id, null)
+                    if (!online) {
+                        item(key = "connect:${project.id}") {
+                            BasicComponent(
+                                modifier = Modifier.padding(start = 20.dp),
+                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                onClick = { actions.openProject(project.id) },
+                                role = Role.Button,
+                                enabled = !state.busy,
+                            ) {
+                                Text(
+                                    stringResource(R.string.workspace_connect_load, server.name),
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }
-        } else {
-            val locations = groups.associateBy { [project, _, _] -> project.serverId to project.cwd }
-            val matching = groups.flatMap { it.third }.toHashSet()
-            val threads = state.threads.filter { it in matching }
-            if (threads.isEmpty()) {
-                item {
-                    Text(
-                        stringResource(if (term.isBlank()) R.string.workspace_empty_chats else R.string.thread_no_match),
-                        modifier = Modifier.padding(8.dp),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            if (!searchingByText) {
+                item(key = "recent-heading") {
+                    SectionHeader(stringResource(R.string.workspace_recent), recentOpen, { recentOpen = !recentOpen })
+                }
+                if (recentOpen) {
+                    if (recent.isEmpty()) {
+                        item(key = "empty-recent") { MenuNote(stringResource(R.string.workspace_empty_chats)) }
+                    }
+                    items(recent, key = { "recent:${it.serverId}/${it.id}" }) { thread ->
+                        row(thread, locations.getValue(thread.serverId to thread.cwd).first, false)
+                    }
+                }
+            }
+            if (connected && state.hasMore) {
+                item(key = "load-more") {
+                    TextButton(
+                        text = stringResource(R.string.thread_more),
+                        onClick = actions::loadMore,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
-            items(threads, key = { "thread:${it.serverId}:${it.id}" }) { thread ->
-                val [project, server] = locations.getValue(thread.serverId to thread.cwd)
-                row(thread, project.id, stringResource(R.string.workspace_identity, project.name, server.name))
-            }
-        }
-        if (connected && state.hasMore) {
-            item(key = "load-more") {
-                TextButton(
-                    text = stringResource(R.string.thread_more),
-                    onClick = actions::loadMore,
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
 }
 
 @Composable
-private fun ProjectThreadRow(
-    thread: ThreadSummary,
-    selected: Boolean,
-    enabled: Boolean,
-    live: Boolean,
-    location: String?,
-    onClick: () -> Unit,
+private fun SectionHeader(
+    title: String,
+    open: Boolean,
+    onToggle: (() -> Unit)?,
+    action: @Composable () -> Unit = {},
 ) {
-    Card(
-        onClick = if (enabled) onClick else null,
-        colors =
-            CardDefaults.defaultColors(
-                color =
-                    if (selected) {
-                        MiuixTheme.colorScheme.secondaryContainer
-                    } else {
-                        MiuixTheme.colorScheme.surfaceContainer
-                    },
-            ),
-        cornerRadius = 12.dp,
-        modifier = Modifier.fillMaxWidth().padding(start = if (location == null) 12.dp else 0.dp),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                thread.title.ifBlank { stringResource(R.string.thread_untitled) },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium,
-            )
-            if (location != null) {
-                Text(location, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-            if (thread.preview.isNotBlank() && thread.preview != thread.title) {
-                Text(
-                    thread.preview,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-            if (live && thread.status.isNotBlank() && thread.status != "idle") {
-                Text(
-                    statusLabel(thread.status),
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.primary,
-                )
-            }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .then(if (onToggle == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onToggle))
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp)
+                .semantics { heading() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            if (onToggle != null) ClientIcon(ClientGlyph.DOWN, Modifier.size(14.dp).rotate(if (open) 0f else -90f))
         }
+        action()
     }
+}
+
+@Composable
+private fun MenuNote(text: String) {
+    Text(
+        text,
+        modifier = Modifier.padding(start = 12.dp, end = 8.dp, bottom = 8.dp),
+        style = MiuixTheme.textStyles.footnote1,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    )
 }

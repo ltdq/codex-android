@@ -48,12 +48,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.cy.codex.R
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -63,20 +61,7 @@ internal val LocalNavigationLogoBounds = staticCompositionLocalOf<(Rect) -> Unit
 /** Shared hover label state for rail tiles, provided by [Navigation]. */
 internal val LocalNavigationHover = staticCompositionLocalOf<NavigationHoverState?> { null }
 
-/**
- * Start clearance a full-window page keeps free for the floating rail and list cards.
- * The page still draws its background edge to edge; only its content moves clear of the cards.
- */
-val LocalNavigationContentStart = staticCompositionLocalOf { 0.dp }
-
-/**
- * Floating navigation shell: the page fills the window edge to edge as the background, and the
- * rail and list cards float over it inside the safe area.
- *
- * The page records the shared [LayerBackdrop]; the cards and hover surfaces sample it. When
- * [pageVisible] is false the shell paints the background itself, so the cards still have a
- * backdrop to sample on compact windows.
- */
+/** Records the background across the window and measures the page beside the navigation surfaces. */
 @Composable
 fun Navigation(
     modifier: Modifier = Modifier,
@@ -90,9 +75,9 @@ fun Navigation(
     bottomItems: NavigationScope.() -> Unit = {},
     listCard: (@Composable BoxScope.() -> Unit)? = null,
     listVisible: Boolean = true,
-    pageVisible: Boolean = true,
+    singlePane: Boolean = false,
     previewCard: (@Composable BoxScope.(key: Any, dismiss: () -> Unit) -> Unit)? = null,
-    content: @Composable BoxScope.(LayerBackdrop) -> Unit = {},
+    content: @Composable BoxScope.() -> Unit = {},
 ) {
     val tones = shellSurfaceTones()
     val shellBackdrop = rememberLayerBackdrop(backgroundColor = tones.background)
@@ -116,7 +101,7 @@ fun Navigation(
     var railGap by remember { mutableStateOf(Rect.Zero) }
     var logoBounds by remember { mutableStateOf(Rect.Zero) }
     val reportLogo = remember { { bounds: Rect -> logoBounds = bounds } }
-    val previewState = rememberNavigationSecondaryMenuState(listCard != null && !listVisible)
+    val previewState = rememberNavigationSecondaryMenuState(previewCard != null && !listVisible)
     val latestList by rememberUpdatedState(listCard)
     val latestPreview by rememberUpdatedState(previewCard)
     val sharedList =
@@ -136,16 +121,16 @@ fun Navigation(
         CompositionLocalProvider(LocalNavigationHover provides hoverState, LocalNavigationLogoBounds provides reportLogo) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val listWidth =
-                    if (pageVisible) {
+                    if (!singlePane) {
                         layout.listCardWidth(maxWidth)
                     } else {
                         (maxWidth - layout.cardMargin * 2 - layout.railWidth - layout.cardSpacing).coerceAtLeast(0.dp)
                     }
                 val showListCard = listCard != null && listWidth > 0.dp
                 // Hover previews a collapsed list; otherwise it labels the icon-only destinations.
-                val previewEnabled = showListCard && !listVisible
+                val previewEnabled = previewCard != null && showListCard && !listVisible
                 val previewOwnsList = previewEnabled && previewState.visible.isPresent
-                val itemLabelsEnabled = listVisible || !showListCard
+                val itemLabelsEnabled = !previewEnabled
                 val topGroup =
                     NavigationScope(layout, itemLabelsEnabled, previewState, previewEnabled)
                         .apply(topItems)
@@ -156,66 +141,56 @@ fun Navigation(
                 val dock = remember { NavigationVisibility(dockVisible) }
                 dock.targetState = dockVisible
                 val expansion = dock.progress()
-                val animatedListExtent = (listWidth + layout.cardSpacing) * expansion
-                // Page content clears the floating cards; the page background stays full-window.
-                // The clearance excludes the window's own start inset, which page chrome applies.
-                val contentStart =
-                    if (pageVisible) {
-                        layout.cardMargin + layout.railWidth + layout.cardSpacing + animatedListExtent
-                    } else {
-                        0.dp
-                    }
-                CompositionLocalProvider(
-                    LocalNavigationContentStart provides contentStart,
-                ) {
-                    if (pageVisible) {
-                        content(shellBackdrop)
-                    } else {
-                        // The cards cover the window; keep an opaque recording for their glass.
+                val previewExpansion = previewState.visible.progress()
+                val listExtent = if (singlePane) 0.dp else (listWidth + layout.cardSpacing) * maxOf(expansion, previewExpansion)
+                val contentStart = layout.cardMargin + layout.railWidth + layout.cardSpacing + listExtent
+                Box(Modifier.fillMaxSize().layerBackdrop(shellBackdrop)) {
+                    background()
+                    if (!singlePane || !dockVisible) {
                         Box(
-                            Modifier.fillMaxSize().layerBackdrop(shellBackdrop),
-                            content = background,
+                            Modifier.fillMaxSize().windowInsetsPadding(windowInsets).padding(start = contentStart),
+                            content = content,
                         )
                     }
-                    // The cards float above the page and stay inside the safe area. Their derived
-                    // hover layer replays the page recorded above.
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .onGloballyPositioned { hoverCoordinates = it }
-                            .layerBackdrop(hoverBackdrop),
+                }
+                // The cards float above the page and stay inside the safe area. Their derived
+                // hover layer replays the page recorded above.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { hoverCoordinates = it }
+                        .layerBackdrop(hoverBackdrop),
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxHeight()
+                                .windowInsetsPadding(windowInsets)
+                                .padding(layout.cardMargin),
                     ) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxHeight()
-                                    .windowInsetsPadding(windowInsets)
-                                    .padding(layout.cardMargin),
+                        Box(
+                            Modifier.zIndex(1f).onGloballyPositioned {
+                                val rail = it.boundsInWindow()
+                                val left = if (rtl) rail.left - gapWidth else rail.right
+                                railGap = Rect(left, rail.top, left + gapWidth, rail.bottom)
+                            },
                         ) {
-                            Box(
-                                Modifier.zIndex(1f).onGloballyPositioned {
-                                    val rail = it.boundsInWindow()
-                                    val left = if (rtl) rail.left - gapWidth else rail.right
-                                    railGap = Rect(left, rail.top, left + gapWidth, rail.bottom)
-                                },
+                            NavigationRailCard(layout, style, header, topGroup, bottomGroup)
+                        }
+                        if (showListCard && (listVisible || expansion > 0f)) {
+                            Spacer(Modifier.width(layout.cardSpacing))
+                            AnchoredNavigationSurface(
+                                source = railGap.anchorBeside(logoBounds),
+                                progress = expansion,
+                                style = style,
+                                cornerRadius = layout.menuCornerRadius,
+                                modifier = Modifier.width(listWidth).fillMaxHeight(),
+                                surfaceModifier = Modifier.testTag("navigation_docked_surface"),
                             ) {
-                                NavigationRailCard(layout, style, header, topGroup, bottomGroup)
-                            }
-                            if (showListCard && (listVisible || expansion > 0f)) {
-                                Spacer(Modifier.width(layout.cardSpacing))
-                                AnchoredNavigationSurface(
-                                    source = railGap.anchorBeside(logoBounds),
-                                    progress = expansion,
-                                    style = style,
-                                    cornerRadius = layout.cardCornerRadius,
-                                    modifier = Modifier.width(listWidth).fillMaxHeight(),
-                                    surfaceModifier = Modifier.testTag("navigation_docked_surface"),
+                                Box(
+                                    Modifier.fillMaxSize().then(if (listVisible) Modifier else Modifier.clearAndSetSemantics {}),
                                 ) {
-                                    Box(
-                                        Modifier.fillMaxSize().then(if (listVisible) Modifier else Modifier.clearAndSetSemantics {}),
-                                    ) {
-                                        NavigationListLayer(live = !previewOwnsList) { sharedList(null) }
-                                    }
+                                    NavigationListLayer(live = !previewOwnsList) { sharedList(null) }
                                 }
                             }
                         }
@@ -228,6 +203,7 @@ fun Navigation(
                         layout = layout,
                         style = hoverStyle,
                         panelWidth = listWidth,
+                        progress = previewExpansion,
                         windowInsets = windowInsets,
                         interactive = previewEnabled,
                         menuContent = {

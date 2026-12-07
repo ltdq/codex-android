@@ -12,22 +12,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.EdgeStroke
 import top.yukonga.miuix.kmp.material.GlassDefaults
-import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassMaterial
-import top.yukonga.miuix.kmp.material.GlassMaterials
 import top.yukonga.miuix.kmp.material.GlassShadow
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * Shared by every floating glass surface: the navigation rail, the docked list, the hover label
- * and the composer. The glass samples [backdrop]; a null backdrop or a device without runtime
- * shaders falls back to the opaque [containerColor] fill.
- */
 @Immutable
 internal data class GlassCardStyle(
     val backdrop: Backdrop?,
@@ -42,8 +36,8 @@ internal object GlassCardDefaults {
     fun style(
         backdrop: Backdrop? = null,
         containerColor: Color = MiuixTheme.colorScheme.surfaceContainer,
-        material: GlassMaterial? = shellMaterial(),
-        stroke: EdgeStroke? = shellStroke(),
+        material: GlassMaterial? = GlassNavigationRailDefaults.material(),
+        stroke: EdgeStroke? = GlassNavigationRailDefaults.stroke(),
         shadow: GlassShadow? = GlassShadows.Float,
     ): GlassCardStyle =
         remember(backdrop, containerColor, material, stroke, shadow) {
@@ -84,23 +78,6 @@ internal fun shellSurfaceTones(): ShellSurfaceTones {
     }
 }
 
-@Composable
-internal fun shellMaterial(): GlassMaterial =
-    GlassMaterials.puredThinGlass(
-        MiuixTheme.colorScheme.background.luminance() < 0.5f,
-    )
-
-@Composable
-internal fun shellStroke(): EdgeStroke =
-    GlassEdgeStrokes.forTheme(
-        MiuixTheme.colorScheme.background.luminance() < 0.5f,
-    )
-
-/**
- * Floating glass card. The superellipse [GlassShape] and [GlassShadows.Float] are the parameter
- * set the example's floating rail and bar use, so every caller shares one material, rim and
- * elevation; only the corner radius differs.
- */
 @Composable
 internal fun GlassCard(
     style: GlassCardStyle,

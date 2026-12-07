@@ -4,7 +4,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -12,25 +14,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.semantics.onClick as semanticsOnClick
 
-private const val SELECTED_TILE_ALPHA = 0.14f
-
 private val FocusBorderWidth = 2.dp
-
-private val SelectedStrokeWidth = 1.dp
 
 /** Click callbacks also run on re-selection; the caller owns navigation state. */
 @Composable
@@ -51,17 +56,22 @@ fun NavigationItem(
     val focused = source.collectIsFocusedAsState()
     val anchor = LocalNavigationIconAnchor.current
     val colors = MiuixTheme.colorScheme
-    // Monet container roles can blend into the rail; use a foreground overlay for selection.
+    val pressed by source.collectIsPressedAsState()
     val background by animateColorAsState(
-        targetValue = colors.onSurface.copy(alpha = if (selected) SELECTED_TILE_ALPHA else 0f),
+        targetValue =
+            when {
+                pressed -> GlassNavigationBarDefaults.indicatorPressedColor()
+                selected -> GlassNavigationBarDefaults.indicatorColor()
+                else -> Color.Transparent
+            },
         label = "navigationItemBackground",
     )
     val foreground by animateColorAsState(
         targetValue =
             when {
                 !enabled -> colors.disabledOnSecondaryVariant
-                selected -> colors.onSurfaceContainer
-                else -> colors.onSurfaceVariantSummary
+                selected && MiuixTheme.isDynamicColor -> colors.primary
+                else -> colors.onSurface
             },
         label = "navigationItemForeground",
     )
@@ -74,12 +84,6 @@ fun NavigationItem(
                 .squircleBorder(
                     width = { if (focused.value && enabled) FocusBorderWidth else 0.dp },
                     color = { colors.primary },
-                    cornerRadius = layout.itemCornerRadius,
-                )
-                // A hairline rim marks the selected tile on the glass rail.
-                .squircleBorder(
-                    width = { if (selected) SelectedStrokeWidth else 0.dp },
-                    color = { colors.onSurface.copy(alpha = 0.28f) },
                     cornerRadius = layout.itemCornerRadius,
                 ).semantics {
                     this.selected = selected
@@ -110,6 +114,48 @@ fun NavigationItem(
                 val visual = if (selected) selectedContent ?: content else content
                 visual()
             }
+        }
+    }
+}
+
+@Composable
+internal fun NavigationMenuItem(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    enabled: Boolean = true,
+    icon: (@Composable () -> Unit)? = null,
+) {
+    val indicator = if (selected) GlassNavigationBarDefaults.indicatorColor() else Color.Transparent
+    BasicComponent(
+        modifier =
+            modifier.squircleSurface(indicator, 12.dp).semantics {
+                this.selected = selected
+                if (!enabled) disabled()
+            },
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        startAction = icon,
+        role = Role.Tab,
+        enabled = enabled,
+        onClick = onClick,
+    ) {
+        Text(
+            title,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+        )
+        if (summary != null) {
+            Text(
+                summary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MiuixTheme.textStyles.footnote2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
         }
     }
 }

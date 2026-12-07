@@ -23,14 +23,13 @@ import com.cy.codex.R
 import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ProjectWorkspace
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
+import com.cy.codex.ui.component.DialogAction
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -91,12 +90,10 @@ internal fun ProjectSessionDialog(
         ) {
             if (state.servers.isEmpty()) {
                 Text(stringResource(R.string.workspace_need_server))
-                Button(onClick = addServer, colors = ButtonDefaults.buttonColorsPrimary(), modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.server_add))
-                }
+                DialogAction(stringResource(R.string.server_add), addServer, role = GlassDialogButtonRole.Primary)
             } else {
                 Text(stringResource(R.string.project_server), style = MiuixTheme.textStyles.subtitle)
-                Card(Modifier.fillMaxWidth()) {
+                GlassCard(Modifier.fillMaxWidth()) {
                     state.servers.forEach { server ->
                         RadioButtonPreference(
                             title = server.name,
@@ -113,7 +110,7 @@ internal fun ProjectSessionDialog(
                     }
                     ArrowPreference(title = stringResource(R.string.server_add), onClick = addServer)
                 }
-                TextField(
+                GlassTextField(
                     state = cwd,
                     modifier = Modifier.fillMaxWidth(),
                     label = stringResource(R.string.project_directory),
@@ -131,24 +128,15 @@ internal fun ProjectSessionDialog(
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 if (existing == null) {
-                    TextField(
+                    GlassTextField(
                         state = name,
                         modifier = Modifier.fillMaxWidth(),
                         label = stringResource(R.string.project_name),
                         lineLimits = TextFieldLineLimits.SingleLine,
                     )
                 }
-                Button(
-                    onClick = {
-                        val selected = serverId ?: return@Button
-                        actions.createProject(selected, name.text.trim().toString(), directory, startThread = !createProjectOnly)
-                        onCreated()
-                    },
-                    enabled = serverId != null && directory.startsWith('/') && (!createProjectOnly || existing == null) && !state.busy,
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
+                DialogAction(
+                    text =
                         stringResource(
                             when {
                                 createProjectOnly -> R.string.workspace_add
@@ -156,13 +144,18 @@ internal fun ProjectSessionDialog(
                                 else -> R.string.workspace_add_and_start
                             },
                         ),
-                    )
-                }
+                    onClick = {
+                        val selected = serverId ?: return@DialogAction
+                        actions.createProject(selected, name.text.trim().toString(), directory, startThread = !createProjectOnly)
+                        onCreated()
+                    },
+                    enabled = serverId != null && directory.startsWith('/') && (!createProjectOnly || existing == null) && !state.busy,
+                    role = GlassDialogButtonRole.Primary,
+                )
             }
-            TextButton(
+            DialogAction(
                 text = stringResource(if (addingProject) R.string.workspace_back_to_projects else R.string.cancel),
                 onClick = { if (addingProject) addingProject = false else onDismiss() },
-                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -191,7 +184,7 @@ private fun ProjectPicker(
             Text(stringResource(R.string.project_existing), style = MiuixTheme.textStyles.subtitle)
         }
         item {
-            TextField(
+            GlassTextField(
                 state = query,
                 modifier = Modifier.fillMaxWidth(),
                 label = stringResource(R.string.workspace_search_projects),
@@ -205,7 +198,7 @@ private fun ProjectPicker(
             item { Text(stringResource(R.string.workspace_no_projects_found), color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
         }
         items(matches, key = { it.id }) { project ->
-            Card(Modifier.fillMaxWidth()) {
+            GlassCard(Modifier.fillMaxWidth()) {
                 ArrowPreference(
                     title = project.name,
                     summary = stringResource(R.string.workspace_location, servers.getValue(project.serverId).name, project.cwd),
@@ -214,6 +207,6 @@ private fun ProjectPicker(
                 )
             }
         }
-        item { TextButton(text = stringResource(R.string.cancel), onClick = onDismiss, modifier = Modifier.fillMaxWidth()) }
+        item { DialogAction(stringResource(R.string.cancel), onDismiss) }
     }
 }

@@ -10,20 +10,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -37,9 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,26 +37,23 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,9 +72,6 @@ import com.cy.codex.ui.markdown.CodexMarkdown
 import com.cy.codex.ui.markdown.ExportTextButton
 import com.cy.codex.ui.markdown.TranscriptFormat
 import com.cy.codex.ui.markdown.shouldExportText
-import com.cy.codex.ui.styles.GlassCard
-import com.cy.codex.ui.styles.GlassCardDefaults
-import com.cy.codex.ui.styles.LocalNavigationContentStart
 import com.cy.codex.ui.styles.shellSurfaceTones
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -96,26 +80,22 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurDefaults
-import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.ProgressiveBlur
-import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
 import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
+import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.glass.GlassTextFieldDefaults
 import top.yukonga.miuix.kmp.glass.glassPopupAnchor
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.material.GlassDefaults
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -125,7 +105,6 @@ internal fun Conversation(
     actions: ClientActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    backdrop: LayerBackdrop? = null,
 ) {
     val thread =
         state.threads.firstOrNull {
@@ -133,41 +112,17 @@ internal fun Conversation(
         }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
     val background = shellSurfaceTones().background
-    val fallbackBackdrop = rememberLayerBackdrop(backgroundColor = background)
-    val pageBackdrop = backdrop ?: fallbackBackdrop
-    // The header buttons sample the band's rendered scene: the recorded page underlay plus the
-    // progressive blur band. Sampling the raw page would put sharp content behind them.
-    var bandCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val headerBackdrop =
-        rememberLayerBackdrop(
-            onDrawUnderlay = {
-                bandCoordinates?.takeIf { it.isAttached }?.let { coordinates ->
-                    with(pageBackdrop) { drawBackdrop(this@rememberLayerBackdrop, coordinates) }
-                }
-            },
-        )
-    val contentStart = LocalNavigationContentStart.current
-    val horizontalInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-    val safeStart = with(density) { horizontalInsets.getLeft(density, layoutDirection).toDp() }
-    val safeEnd = with(density) { horizontalInsets.getRight(density, layoutDirection).toDp() }
+    val backgroundBackdrop = rememberLayerBackdrop(backgroundColor = background)
+    val pageBackdrop = rememberLayerBackdrop(backgroundColor = background)
     val actionsLabel = stringResource(R.string.conversation_actions)
     val backLabel = stringResource(R.string.conversation_back)
     val latestLabel = stringResource(R.string.conversation_latest)
-    // Matches GlassTopAppBar's band: surface tone over the blur, mirrored at the bottom edge.
-    val blurColors =
-        BlurDefaults.blurColors(
-            blendColors = listOf(BlendColorEntry(background.copy(alpha = 0.3f))),
-        )
-    var topHeight by remember { mutableIntStateOf(0) }
-    var bottomHeight by remember { mutableIntStateOf(0) }
     var following by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(true) }
     var browsingPage by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
     var showApprovals by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
-    var showInfoMenu by rememberSaveable { mutableStateOf(false) }
-    var modelMenu by rememberSaveable { mutableStateOf(false) }
+    var showInfoMenu by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
+    var modelMenu by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
     val actionsAnchor = rememberGlassPopupAnchor()
     val title =
         thread?.title?.ifBlank { stringResource(R.string.thread_untitled) }
@@ -197,130 +152,23 @@ internal fun Conversation(
             }
         }
     }
-    BoxWithConstraints(modifier.fillMaxSize().background(background)) {
-        val shortWindow = maxHeight < 480.dp
-        val safeTop = with(density) { WindowInsets.safeDrawing.getTop(density).toDp() }
-        val topBandHeight = safeTop + 84.dp
-        val bottomBandHeight = 140.dp
-        val readingTop = maxOf(topBandHeight, with(density) { topHeight.toDp() }) + 12.dp
-        val readingBottom = maxOf(bottomBandHeight, with(density) { bottomHeight.toDp() }) + 12.dp
-        val editorHeight =
-            ((maxHeight - with(density) { topHeight.toDp() } - 140.dp) / 2)
-                .coerceIn(48.dp, 180.dp)
-        // Capture the opaque page with the timeline: progressive blur normalizes sample alpha,
-        // so transparent gaps around text would otherwise become opaque halos. The page fills the
-        // window, so the shell's cards and edge bands sample this recorded layer.
-        Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop).background(background)) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(top = readingTop, bottom = readingBottom).testTag("conversation-timeline"),
-                contentPadding =
-                    PaddingValues(
-                        start = safeStart + contentStart,
-                        end = safeEnd,
-                    ),
-                verticalArrangement = if (state.items.isEmpty()) Arrangement.Center else Arrangement.spacedBy(20.dp, Alignment.Bottom),
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val windowHeight = maxHeight
+        val shortWindow = windowHeight < 480.dp
+        val tightHeight = windowHeight < 300.dp
+        // Bars sample the underlay. Only menus and dialogs sample the composed page.
+        Box(Modifier.fillMaxSize().layerBackdrop(pageBackdrop)) {
+            Box(Modifier.matchParentSize().layerBackdrop(backgroundBackdrop).background(background))
+            Column(
+                Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (state.hasOlder) {
-                    item {
-                        Button(onClick = actions::loadOlder, enabled = canStartThread) {
-                            Text(stringResource(R.string.conversation_older))
-                        }
-                    }
-                }
-                if (state.items.isEmpty()) {
-                    item {
-                        Column(
-                            Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(28.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            if (!shortWindow) CodexLogo(Modifier.size(44.dp))
-                            Text(
-                                if (projectName.isEmpty()) {
-                                    stringResource(R.string.thread_empty_conversation)
-                                } else {
-                                    stringResource(R.string.conversation_project_prompt, projectName)
-                                },
-                                style = MiuixTheme.textStyles.title2,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (state.selectedThreadId == null) {
-                                Button(
-                                    onClick = actions::newThread,
-                                    enabled = canStartThread,
-                                ) { Text(stringResource(R.string.thread_new)) }
-                            }
-                        }
-                    }
-                }
-                items(
-                    state.items,
-                    key = { "${it.turnId}/${it.id}" },
-                    contentType = { it.kind },
-                ) { item ->
-                    Box(
-                        Modifier
-                            .widthIn(max = 800.dp)
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .testTag("conversation-entry/${item.id}"),
-                    ) {
-                        ConversationEntry(
-                            item,
-                            followTail = item === state.items.lastOrNull() && following,
-                            onBrowsePage = {
-                                browsingPage = true
-                                following = false
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        // The top band covers the status bar and the floating header only; a short overhang keeps
-        // its lower edge soft without veiling the timeline below the header.
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(topBandHeight)
-                .onGloballyPositioned { bandCoordinates = it }
-                .layerBackdrop(headerBackdrop),
-        ) {
-            Box(
-                Modifier.matchParentSize().progressiveTextureBlur(
-                    backdrop = pageBackdrop,
-                    shape = RectangleShape,
-                    blurRadius = 80f,
-                    gradient = ProgressiveBlur.Top.copy(curve = 0.5f),
-                    colors = blurColors,
-                ),
-            )
-        }
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .onSizeChanged { topHeight = it.height }
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(
-                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
-                    ),
-                ).padding(start = contentStart + 12.dp, end = 12.dp, top = 8.dp),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    GlassIconButton(
-                        onClick = onBack,
-                        backdrop = headerBackdrop,
-                        modifier = Modifier.semantics { contentDescription = backLabel },
-                    ) { ClientIcon(ClientGlyph.BACK, Modifier.size(24.dp)) }
+                    HeaderButton(ClientGlyph.BACK, backLabel, backgroundBackdrop, onClick = onBack)
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = title,
@@ -331,7 +179,7 @@ internal fun Conversation(
                         val location = listOfNotNull(serverName, projectName.takeIf(String::isNotBlank)).joinToString(" · ")
                         if (location.isNotEmpty()) {
                             Text(
-                                location,
+                                text = location,
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1,
@@ -339,104 +187,126 @@ internal fun Conversation(
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (shortWindow && !following) {
-                            GlassIconButton(
-                                onClick = goToLatest,
-                                backdrop = headerBackdrop,
-                                modifier =
-                                    Modifier.semantics {
-                                        contentDescription = latestLabel
-                                    },
-                            ) { ClientIcon(ClientGlyph.DOWN, Modifier.size(24.dp)) }
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(44.dp)
-                                    .glassPopupAnchor(actionsAnchor, cornerRadius = 22.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            GlassIconButton(
-                                onClick = { showInfoMenu = true },
-                                backdrop = headerBackdrop,
-                                modifier =
-                                    Modifier.fillMaxSize().semantics {
-                                        contentDescription = actionsLabel
-                                    },
-                            ) {
-                                ClientIcon(
-                                    ClientGlyph.MORE,
-                                    Modifier.size(24.dp).glassPopupAnchorContent(actionsAnchor),
-                                )
+                    if (!following) HeaderButton(ClientGlyph.DOWN, latestLabel, backgroundBackdrop, onClick = goToLatest)
+                    HeaderButton(
+                        ClientGlyph.MORE,
+                        actionsLabel,
+                        backgroundBackdrop,
+                        modifier = Modifier.glassPopupAnchor(actionsAnchor, cornerRadius = 24.dp),
+                        iconModifier = Modifier.glassPopupAnchorContent(actionsAnchor),
+                        onClick = { showInfoMenu = true },
+                    )
+                }
+                HorizontalDivider()
+                Column(
+                    Modifier
+                        .widthIn(max = 800.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = windowHeight / 3)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    ClientNotices(state, actions)
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp)
+                            .testTag("conversation-timeline"),
+                    verticalArrangement = if (state.items.isEmpty()) Arrangement.Center else Arrangement.spacedBy(20.dp, Alignment.Bottom),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (state.hasOlder) {
+                        item {
+                            Button(onClick = actions::loadOlder, enabled = canStartThread) {
+                                Text(stringResource(R.string.conversation_older))
                             }
                         }
                     }
-                }
-                ClientNotices(state, actions)
-            }
-        }
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(bottomBandHeight)
-                .testTag("conversation-bottom-blur"),
-        ) {
-            Box(
-                Modifier.matchParentSize().progressiveTextureBlur(
-                    backdrop = pageBackdrop,
-                    shape = RectangleShape,
-                    blurRadius = 80f,
-                    gradient = ProgressiveBlur.Bottom.copy(curve = 0.5f),
-                    colors = blurColors,
-                ),
-            )
-        }
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .testTag("conversation-composer-area")
-                .onSizeChanged { bottomHeight = it.height }
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = contentStart, top = 6.dp, bottom = 8.dp)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (!shortWindow && !following) {
-                Button(onClick = goToLatest) {
-                    ClientIcon(ClientGlyph.DOWN, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.conversation_latest))
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            Column(Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
-                if (state.approvals.isNotEmpty()) {
-                    Button(
-                        onClick = { showApprovals = true },
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        Text(stringResource(R.string.approval_pending, state.approvals.size))
+                    if (state.items.isEmpty()) {
+                        item {
+                            Column(
+                                Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(28.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (!shortWindow) CodexLogo(Modifier.size(44.dp))
+                                Text(
+                                    if (projectName.isEmpty()) {
+                                        stringResource(R.string.thread_empty_conversation)
+                                    } else {
+                                        stringResource(R.string.conversation_project_prompt, projectName)
+                                    },
+                                    style = MiuixTheme.textStyles.title2,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (state.selectedThreadId == null) {
+                                    Button(
+                                        onClick = actions::newThread,
+                                        enabled = canStartThread,
+                                    ) { Text(stringResource(R.string.thread_new)) }
+                                }
+                            }
+                        }
+                    }
+                    items(
+                        state.items,
+                        key = { "${it.turnId}/${it.id}" },
+                        contentType = { it.kind },
+                    ) { item ->
+                        Box(
+                            Modifier
+                                .widthIn(max = 800.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .testTag("conversation-entry/${item.id}"),
+                        ) {
+                            ConversationEntry(
+                                item,
+                                followTail = item === state.items.lastOrNull() && following,
+                                onBrowsePage = {
+                                    browsingPage = true
+                                    following = false
+                                },
+                            )
+                        }
                     }
                 }
-                if (!shortWindow && state.approvals.isEmpty() && state.activeTurnId != null) {
-                    Text(
-                        statusLabel(state.executionStatus.ifBlank { "running" }),
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                Column(
+                    Modifier
+                        .widthIn(max = 800.dp)
+                        .fillMaxWidth()
+                        .testTag("conversation-composer-area")
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (state.approvals.isNotEmpty()) {
+                        Button(
+                            onClick = { showApprovals = true },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Text(stringResource(R.string.approval_pending, state.approvals.size))
+                        }
+                    }
+                    if (!shortWindow && state.approvals.isEmpty() && state.activeTurnId != null) {
+                        Text(
+                            statusLabel(state.executionStatus.ifBlank { "running" }),
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    Composer(
+                        state = state,
+                        actions = actions,
+                        editorHeight = (windowHeight / 4).coerceIn(40.dp, 160.dp),
+                        tightHeight = tightHeight,
+                        backdrop = backgroundBackdrop,
+                        onOpenModelMenu = { modelMenu = true },
                     )
                 }
-                Composer(
-                    state = state,
-                    actions = actions,
-                    editorHeight = editorHeight,
-                    backdrop = pageBackdrop,
-                    onOpenModelMenu = { modelMenu = true },
-                )
             }
         }
         GlassDialog(
@@ -444,15 +314,15 @@ internal fun Conversation(
             onDismissRequest = { showApprovals = false },
             backdrop = pageBackdrop,
         ) {
-            Box(Modifier.heightIn(max = (maxHeight * 0.6f).coerceAtLeast(100.dp))) {
+            Box(Modifier.heightIn(max = (windowHeight * 0.6f).coerceAtLeast(100.dp))) {
                 if (state.approvals.isNotEmpty()) ApprovalPanel(state, actions)
             }
         }
-        // Hosted at the page root so its dismiss layer covers the whole window, not only the bar.
         ConversationActionsMenu(
             state = state,
             actions = actions,
             anchor = actionsAnchor,
+            onChooseModel = if (tightHeight) ({ modelMenu = true }) else null,
             show = showInfoMenu,
             onDismiss = { showInfoMenu = false },
             backdrop = pageBackdrop,
@@ -463,6 +333,30 @@ internal fun Conversation(
     }
 }
 
+@Composable
+private fun HeaderButton(
+    glyph: ClientGlyph,
+    label: String,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+    iconModifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    GlassIconButton(
+        onClick = onClick,
+        backdrop = backdrop,
+        style = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f),
+        size = 48.dp,
+        modifier =
+            modifier.semantics {
+                contentDescription = label
+                role = Role.Button
+            },
+    ) {
+        ClientIcon(glyph, iconModifier.size(24.dp))
+    }
+}
+
 private suspend fun LazyListState.scrollToLatest(index: Int) {
     scrollToItem(index)
     val last = layoutInfo.visibleItemsInfo.lastOrNull { it.index == index } ?: return
@@ -470,12 +364,12 @@ private suspend fun LazyListState.scrollToLatest(index: Int) {
     if (overflow > 0) scrollToItem(index, overflow)
 }
 
-/** Glass dropdown anchored to the top bar action; it expands in place on click. */
 @Composable
 private fun BoxScope.ConversationActionsMenu(
     state: ClientState,
     actions: ClientActions,
     anchor: GlassPopupAnchor,
+    onChooseModel: (() -> Unit)?,
     show: Boolean,
     onDismiss: () -> Unit,
     backdrop: Backdrop,
@@ -487,6 +381,7 @@ private fun BoxScope.ConversationActionsMenu(
     val newThreadLabel = stringResource(R.string.thread_new)
     val renameLabel = stringResource(R.string.conversation_rename)
     val archiveLabel = stringResource(R.string.conversation_archive)
+    val modelLabel = stringResource(R.string.conversation_model_settings)
     GlassIconDropdownMenu(
         show = show,
         onDismissRequest = onDismiss,
@@ -496,7 +391,7 @@ private fun BoxScope.ConversationActionsMenu(
             listOf(
                 DropdownEntry(
                     items =
-                        listOf(
+                        listOfNotNull(
                             DropdownItem(
                                 text = newThreadLabel,
                                 enabled = !state.busy,
@@ -505,6 +400,16 @@ private fun BoxScope.ConversationActionsMenu(
                                     actions.newThread()
                                 },
                             ),
+                            onChooseModel?.let { choose ->
+                                DropdownItem(
+                                    text = modelLabel,
+                                    enabled = canEdit && state.models.isNotEmpty() && state.activeTurnId == null,
+                                    onClick = {
+                                        onDismiss()
+                                        choose()
+                                    },
+                                )
+                            },
                             DropdownItem(
                                 text = renameLabel,
                                 enabled = canEdit,
@@ -546,7 +451,7 @@ private fun BoxScope.ConversationActionsMenu(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (rename) {
-                    TextField(
+                    GlassTextField(
                         state = name,
                         modifier = Modifier.fillMaxWidth(),
                         label = stringResource(R.string.conversation_name),
@@ -633,7 +538,15 @@ private fun ConversationEntry(
             }
         } else {
             HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val expandLabel = stringResource(if (details) R.string.conversation_hide_details else R.string.conversation_details)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = expandLabel) { details = !details }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     label,
                     modifier = Modifier.weight(1f),
@@ -641,24 +554,9 @@ private fun ConversationEntry(
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 if (item.status.isNotBlank()) {
-                    Text(
-                        statusLabel(item.status),
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+                    Text(statusLabel(item.status), style = MiuixTheme.textStyles.footnote2)
                 }
-                val expandLabel =
-                    stringResource(
-                        if (details) {
-                            R.string.conversation_hide_details
-                        } else {
-                            R.string.conversation_details
-                        },
-                    )
-                IconButton(
-                    onClick = { details = !details },
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = expandLabel },
-                ) { ClientIcon(ClientGlyph.DOWN, Modifier.size(18.dp)) }
+                ClientIcon(ClientGlyph.DOWN, Modifier.size(18.dp).rotate(if (details) 180f else 0f))
             }
             if (!details && item.text.isNotBlank() && !item.text.startsWith("{")) {
                 Text(
@@ -726,6 +624,7 @@ private fun Composer(
     state: ClientState,
     actions: ClientActions,
     editorHeight: Dp,
+    tightHeight: Boolean,
     backdrop: Backdrop,
     onOpenModelMenu: () -> Unit,
 ) {
@@ -739,143 +638,120 @@ private fun Composer(
     val serverId = state.activeServerId
     val threadId = state.selectedThreadId
     val submit = { if (serverId != null && threadId != null) actions.sendDraft(serverId, threadId) }
-    // The composer is the same floating card as the navigation surfaces, so its material,
-    // rim and elevation cannot drift from theirs.
-    GlassCard(
-        style =
-            GlassCardDefaults.style(
-                backdrop = backdrop,
-                containerColor = MiuixTheme.colorScheme.surfaceContainerHigh,
-            ),
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = editorHeight + 64.dp)
-                .padding(horizontal = 12.dp),
-        cornerRadius = 28.dp,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            key(serverId, threadId) {
-                // Publish each IME edit before a thread switch or hardware-key submission.
-                @Suppress("DEPRECATION")
-                TextField(
-                    value = state.draft,
-                    onValueChange = { text ->
-                        if (serverId != null && threadId != null) actions.updateDraft(serverId, threadId, text)
+    val sendControl: @Composable () -> Unit = {
+        val enabled = if (running) connected else canSend
+        val label = stringResource(if (running) R.string.conversation_interrupt else R.string.conversation_send)
+        IconButton(
+            onClick = { if (running) actions.interrupt() else submit() },
+            enabled = enabled,
+            backgroundColor =
+                when {
+                    !enabled -> MiuixTheme.colorScheme.disabledPrimaryButton
+                    running -> MiuixTheme.colorScheme.error
+                    else -> MiuixTheme.colorScheme.primary
+                },
+            modifier =
+                Modifier.size(48.dp).semantics {
+                    contentDescription = label
+                    if (!enabled) disabled()
+                },
+        ) {
+            ClientIcon(
+                if (running) ClientGlyph.STOP else ClientGlyph.SEND,
+                Modifier.size(22.dp),
+                color =
+                    when {
+                        !enabled -> MiuixTheme.colorScheme.disabledOnPrimaryButton
+                        running -> MiuixTheme.colorScheme.onError
+                        else -> MiuixTheme.colorScheme.onPrimary
                     },
-                    enabled = serverId != null && threadId != null,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .semantics { contentDescription = draftLabel }
-                            .onPreviewKeyEvent {
-                                if (it.key == Key.Enter && it.isCtrlPressed &&
-                                    it.type == KeyEventType.KeyDown && canSend
-                                ) {
-                                    submit()
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                    label = stringResource(R.string.conversation_placeholder),
-                    useLabelAsPlaceholder = true,
-                    insideMargin = DpSize(4.dp, 8.dp),
-                    textStyle = MiuixTheme.textStyles.body1,
-                    colors =
-                        TextFieldDefaults.textFieldColors(
-                            backgroundColor = Color.Transparent,
-                            borderColor = Color.Transparent,
-                        ),
-                    minLines = 1,
-                    maxLines = 6,
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val model = state.currentModel()
-                val modelName = model?.label ?: state.selectedModel ?: stringResource(R.string.conversation_default_model)
-                val effort = state.selectedEffort ?: model?.defaultEffort
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Row(
+            )
+        }
+    }
+    GlassFloatingToolbar(
+        modifier = Modifier.fillMaxWidth(),
+        backdrop = backdrop,
+        style = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f),
+        cornerRadius = 24.dp,
+        outSidePadding = PaddingValues(0.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                key(serverId, threadId) {
+                    // Publish each IME edit before a thread switch or hardware-key submission.
+                    @Suppress("DEPRECATION")
+                    GlassTextField(
+                        value = state.draft,
+                        onValueChange = { text ->
+                            if (serverId != null && threadId != null) actions.updateDraft(serverId, threadId, text)
+                        },
+                        enabled = serverId != null && threadId != null,
                         modifier =
                             Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(
-                                    enabled = canConfigure && state.models.isNotEmpty(),
-                                    role = Role.Button,
-                                    onClickLabel = stringResource(R.string.conversation_model_settings),
-                                    onClick = onOpenModelMenu,
-                                ).heightIn(min = 48.dp)
-                                .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            modelName,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MiuixTheme.textStyles.footnote1,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (effort != null) Text(effortLabel(effort), style = MiuixTheme.textStyles.footnote1)
-                        if (canConfigure && state.models.isNotEmpty()) ClientIcon(ClientGlyph.DOWN, Modifier.size(16.dp))
-                    }
+                                .weight(1f)
+                                .heightIn(max = editorHeight)
+                                .semantics { contentDescription = draftLabel }
+                                .onPreviewKeyEvent {
+                                    if (it.key == Key.Enter && it.isCtrlPressed &&
+                                        it.type == KeyEventType.KeyDown && canSend
+                                    ) {
+                                        submit()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                        label = stringResource(R.string.conversation_placeholder),
+                        useLabelAsPlaceholder = true,
+                        insideMargin = DpSize(4.dp, 8.dp),
+                        textStyle = MiuixTheme.textStyles.body1,
+                        colors =
+                            GlassTextFieldDefaults.textFieldColors(backgroundColor = Color.Transparent),
+                        minLines = 1,
+                        maxLines = 6,
+                    )
                 }
-                val label =
-                    stringResource(
-                        if (running) {
-                            R.string.conversation_interrupt
-                        } else {
-                            R.string.conversation_send
-                        },
-                    )
-                val enabled = if (running) connected else canSend
-                // miuix CTA convention: primary blue sends, error red interrupts, flat disabled tone.
-                val sendFill =
-                    if (running) {
-                        if (connected) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.disabledPrimary
-                    } else {
-                        if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.disabledPrimaryButton
-                    }
-                GlassIconButton(
-                    onClick = {
-                        // Mirror the former disabled state: the action is a no-op when unusable.
-                        if (running) {
-                            if (connected) actions.interrupt()
-                        } else if (enabled) {
-                            submit()
-                        }
-                    },
-                    modifier =
-                        Modifier.size(48.dp).semantics {
-                            contentDescription = label
-                            if (!enabled) disabled()
-                        },
-                    inheritTopBarMaterial = false,
-                    fill = sendFill,
-                    stroke = null,
-                    shadow = null,
+                if (tightHeight) sendControl()
+            }
+            if (!tightHeight) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    ClientIcon(
-                        if (running) ClientGlyph.STOP else ClientGlyph.SEND,
-                        Modifier.size(22.dp),
-                        color =
-                            if (running && connected) {
-                                MiuixTheme.colorScheme.onError
-                            } else if (enabled) {
-                                MiuixTheme.colorScheme.onPrimary
-                            } else {
-                                MiuixTheme.colorScheme.disabledOnPrimaryButton
-                            },
-                    )
+                    val model = state.currentModel()
+                    val modelName = model?.label ?: state.selectedModel ?: stringResource(R.string.conversation_default_model)
+                    val effort = state.selectedEffort ?: model?.defaultEffort
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        enabled = canConfigure && state.models.isNotEmpty(),
+                                        role = Role.Button,
+                                        onClickLabel = stringResource(R.string.conversation_model_settings),
+                                        onClick = onOpenModelMenu,
+                                    ).heightIn(min = 48.dp)
+                                    .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                modelName,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MiuixTheme.textStyles.footnote1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (effort != null) Text(effortLabel(effort), style = MiuixTheme.textStyles.footnote1)
+                            if (canConfigure && state.models.isNotEmpty()) ClientIcon(ClientGlyph.DOWN, Modifier.size(16.dp))
+                        }
+                    }
+                    sendControl()
                 }
             }
         }

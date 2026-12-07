@@ -1,16 +1,19 @@
 <resources>
     <string name="workspace_projects">项目</string>
-    <string name="workspace_all_chats">所有聊天</string>
+    <string name="workspace_recent">最近</string>
+    <string name="workspace_show_more">展开显示</string>
+    <string name="workspace_show_less">收起显示</string>
     <string name="workspace_add">添加项目</string>
     <string name="workspace_empty">添加远程服务器上的文件夹，即可在项目中和 Codex 聊天。</string>
     <string name="workspace_empty_chats">还没有已加载的聊天</string>
     <string name="workspace_expand">展开 %1$s</string>
     <string name="workspace_collapse">收起 %1$s</string>
-    <string name="workspace_identity">%1$s · %2$s</string>
     <string name="workspace_location">%1$s · %2$s</string>
     <string name="workspace_new_chat_in">在 %1$s 中开始新聊天</string>
     <string name="workspace_connect_load">连接 %1$s 并加载聊天</string>
     <string name="workspace_search_projects">搜索项目</string>
+    <string name="workspace_clear_search">清空搜索</string>
+    <string name="workspace_no_projects">暂无项目</string>
     <string name="workspace_no_projects_found">未找到项目</string>
     <string name="workspace_need_server">通过 SSH 连接你的电脑，再选择 Codex 要使用的项目目录。</string>
     <string name="workspace_directory_hint">填写服务器上已有目录的绝对路径，例如 /home/dev/app。</string>

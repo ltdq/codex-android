@@ -201,6 +201,7 @@ internal fun NavigationSecondaryMenuOverlay(
     layout: NavigationLayout,
     style: GlassCardStyle,
     panelWidth: Dp,
+    progress: Float,
     windowInsets: WindowInsets,
     interactive: Boolean = true,
     menuContent: @Composable BoxScope.() -> Unit,
@@ -210,9 +211,9 @@ internal fun NavigationSecondaryMenuOverlay(
     Box(Modifier.fillMaxSize()) {
         AnchoredNavigationSurface(
             source = railGap.anchorBeside(anchor.bounds),
-            progress = state.visible.progress(),
+            progress = progress,
             style = style,
-            cornerRadius = layout.cardCornerRadius,
+            cornerRadius = layout.menuCornerRadius,
             modifier =
                 Modifier
                     .windowInsetsPadding(

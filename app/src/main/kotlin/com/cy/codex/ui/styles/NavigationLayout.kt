@@ -15,6 +15,7 @@ data class NavigationLayout(
     val cardMargin: Dp = 12.dp,
     val cardSpacing: Dp = 8.dp,
     val cardCornerRadius: Dp = GlassDefaults.CornerRadius,
+    val menuCornerRadius: Dp = 20.dp,
     val railPadding: Dp = 8.dp,
     val itemSize: Dp =
         NavigationRailDefaults.IconSize +
@@ -24,7 +25,7 @@ data class NavigationLayout(
     val itemCornerRadius: Dp = NavigationRailDefaults.ExpandedItemCornerRadius,
     val headerHeight: Dp = 64.dp,
     val headerSpacing: Dp = 32.dp,
-    val listWidth: Dp = 320.dp,
+    val listWidth: Dp = 288.dp,
     val minContentWidth: Dp = 280.dp,
 ) {
     val railWidth: Dp get() = itemSize + railPadding * 2
@@ -47,6 +48,7 @@ data class NavigationLayout(
             cardMargin,
             cardSpacing,
             cardCornerRadius,
+            menuCornerRadius,
             railPadding,
             itemSpacing,
             itemCornerRadius,

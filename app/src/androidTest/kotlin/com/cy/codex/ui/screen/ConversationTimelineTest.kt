@@ -4,10 +4,13 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -15,12 +18,14 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -57,7 +62,7 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun shortConversationGrowsUpwardAboveComposerAndBlur() {
+    fun shortConversationGrowsUpwardAboveComposer() {
         var entries by mutableStateOf(listOf(entry(0)))
         showTimeline { entries }
         awaitText("message 0")
@@ -95,6 +100,37 @@ class ConversationTimelineTest {
         val after = bounds("conversation-entry/$anchor").top
         Log.i("TimelineTest", "history item $anchor top before=$before after=$after")
         assertEquals(before, after, 1f)
+    }
+
+    @Test
+    fun shortWindowKeepsDraftAndSendBelowTimeline() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var sent = false
+        showContent { delegate ->
+            val state =
+                ClientState(
+                    connection = ConnectionStatus.CONNECTED,
+                    selectedThreadId = "thread",
+                    activeServerId = "server",
+                    draft = "hello",
+                    items = listOf(entry(0)),
+                )
+            val actions =
+                object : ClientActions by delegate {
+                    override fun sendDraft(
+                        serverId: String,
+                        threadId: String,
+                    ) {
+                        sent = serverId == "server" && threadId == "thread"
+                    }
+                }
+            Box(Modifier.height(240.dp)) {
+                Conversation(state, actions, onBack = {})
+            }
+        }
+        assertAtReadingEdge(0)
+        compose.onNodeWithContentDescription(context.getString(R.string.conversation_send)).performClick()
+        compose.runOnIdle { assertTrue(sent) }
     }
 
     @Test
@@ -231,10 +267,9 @@ class ConversationTimelineTest {
         val row = compose.onNodeWithTag("conversation-entry/$index").fetchSemanticsNode()
         val bottom = row.positionInRoot.y + row.size.height
         val composer = bounds("conversation-composer-area").top
-        val blur = bounds("conversation-bottom-blur").top
-        Log.i("TimelineTest", "item $index bottom=$bottom viewport=${viewport.bottom} composer=$composer blur=$blur")
+        Log.i("TimelineTest", "item $index bottom=$bottom viewport=${viewport.bottom} composer=$composer")
         assertEquals(viewport.bottom, bottom, 1f)
-        assertTrue(viewport.bottom < minOf(composer, blur))
+        assertTrue(viewport.bottom < composer)
         return row.boundsInRoot
     }
 }
