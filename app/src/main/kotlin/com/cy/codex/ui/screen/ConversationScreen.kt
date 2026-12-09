@@ -1,11 +1,11 @@
 package com.cy.codex.ui.screen
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,17 +20,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -65,6 +67,7 @@ import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.ConversationItem
+import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
 import com.cy.codex.ui.component.CodexLogo
@@ -74,32 +77,33 @@ import com.cy.codex.ui.markdown.CodexMarkdown
 import com.cy.codex.ui.markdown.ExportTextButton
 import com.cy.codex.ui.markdown.TranscriptFormat
 import com.cy.codex.ui.markdown.shouldExportText
+import com.cy.codex.ui.styles.CardCornerRadius
 import com.cy.codex.ui.styles.GlassCard
 import com.cy.codex.ui.styles.GlassCardDefaults
+import com.cy.codex.ui.styles.LocalConversationLayout
+import com.cy.codex.ui.styles.NavigationOverlay
+import com.cy.codex.ui.styles.NavigationPager
 import com.cy.codex.ui.styles.shellSurfaceTones
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.DropdownEntry
-import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassDialogButton
-import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassIconButton
-import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
-import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.glass.GlassTextFieldDefaults
-import top.yukonga.miuix.kmp.glass.glassPopupAnchor
-import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
-import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.material.GlassDefaults
-import top.yukonga.miuix.kmp.preference.RadioButtonPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -108,7 +112,7 @@ internal fun Conversation(
     actions: ClientActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    onChooseAgent: (() -> Unit)? = null,
+    agents: List<ThreadSummary> = emptyList(),
     pageBackdrop: LayerBackdrop = rememberLayerBackdrop(backgroundColor = shellSurfaceTones().background),
 ) {
     val thread =
@@ -117,35 +121,47 @@ internal fun Conversation(
         }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val actionsLabel = stringResource(R.string.conversation_actions)
-    val backLabel = stringResource(R.string.conversation_back)
+    val root = state.selectedThreadId.orEmpty()
+    // The pager measures in a separate composition. Its count and keys must read the same snapshot.
+    val pages = rememberUpdatedState(remember(agents) { listOf(null) + agents })
+    val pager = rememberPagerState { pages.value.size }
+    val histories = remember(root, state.activeServerId) { mutableMapOf<String, AgentTimelineState>() }
+    val modelMenu = remember(state.activeServerId, root) { ModelMenuState() }
+    val currentAgent = agents.getOrNull(pager.settledPage - 1)
+    val currentHistory = currentAgent?.let { histories.getOrPut(it.id, ::AgentTimelineState) }
+
+    fun chooseAgent(id: String?) {
+        val target = pages.value.indexOfFirst { it?.id == id }
+        if (target >= 0) scope.launch { pager.animateScrollToPage(target) }
+    }
+
+    fun back() {
+        if (currentAgent == null) onBack() else chooseAgent(null)
+    }
+    BackHandler(currentAgent != null) { back() }
+    val backLabel = stringResource(if (currentAgent == null) R.string.conversation_back else R.string.agent_return_main)
     val latestLabel = stringResource(R.string.conversation_latest)
     var following by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(true) }
-    var browsingPage by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
     var showApprovals by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
-    var showInfoMenu by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
-    var modelMenu by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf(false) }
-    val actionsAnchor = rememberGlassPopupAnchor()
     val title =
         thread?.title?.ifBlank { stringResource(R.string.thread_untitled) }
             ?: stringResource(R.string.thread_new)
     val directory = thread?.cwd ?: state.cwd
     val project = state.projects.firstOrNull { it.serverId == state.activeServerId && it.cwd == directory }
     val projectName = project?.name ?: directory.trimEnd('/').substringAfterLast('/')
-    val serverName = state.servers.firstOrNull { it.id == state.activeServerId }?.name
-    val canStartThread = state.connection == ConnectionStatus.CONNECTED && !state.busy
+    val server = state.servers.firstOrNull { it.id == state.activeServerId }
+    val canEdit = state.connection == ConnectionStatus.CONNECTED && !state.busy && state.selectedThreadId != null
     val lastIndex = (state.items.size - 1).coerceAtLeast(0) + if (state.hasOlder) 1 else 0
     val goToLatest = {
-        browsingPage = false
         following = true
         scope.launch { listState.scrollToLatest(lastIndex) }
         Unit
     }
-    LaunchedEffect(listState, state.activeServerId, state.selectedThreadId) {
+    LaunchedEffect(listState, state.activeServerId, state.selectedThreadId, currentAgent == null) {
+        if (currentAgent != null) return@LaunchedEffect
         snapshotFlow {
             Triple(listState.isScrollInProgress, listState.canScrollForward, listState.layoutInfo.totalItemsCount)
         }.collect { (scrolling, canScrollForward, count) ->
-            if (browsingPage) return@collect
             if (scrolling || !canScrollForward) {
                 following = !canScrollForward
             } else if (following && count > 0) {
@@ -160,27 +176,42 @@ internal fun Conversation(
         val tightHeight = windowHeight < 300.dp
         ConversationFrame(
             modifier = Modifier.layerBackdrop(pageBackdrop),
+            footerVisibility = { (1f - pager.currentPage - pager.currentPageOffsetFraction).coerceIn(0f, 1f) },
             header = { backdrop ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    HeaderButton(ClientGlyph.BACK, backLabel, backdrop, onClick = onBack)
-                    val location = listOfNotNull(serverName, projectName.takeIf(String::isNotBlank)).joinToString(" · ")
-                    ConversationTitle(title, location, backdrop, Modifier.weight(1f))
-                    if (!following) HeaderButton(ClientGlyph.DOWN, latestLabel, backdrop, onClick = goToLatest)
-                    onChooseAgent?.let { choose ->
-                        HeaderButton(ClientGlyph.AGENTS, stringResource(R.string.agent_conversations), backdrop, onClick = choose)
-                    }
-                    HeaderButton(
-                        ClientGlyph.MORE,
-                        actionsLabel,
-                        backdrop,
-                        modifier = Modifier.glassPopupAnchor(actionsAnchor, cornerRadius = 24.dp),
-                        iconModifier = Modifier.glassPopupAnchorContent(actionsAnchor),
-                        onClick = { showInfoMenu = true },
-                    )
+                HeaderButton(ClientGlyph.BACK, backLabel, backdrop, modifier = Modifier.testTag("conversation-back"), onClick = ::back)
+                val location = listOfNotNull(server?.name, projectName.takeIf(String::isNotBlank)).joinToString(" · ")
+                PagedConversationTitle(
+                    position = pager.currentPage + pager.currentPageOffsetFraction,
+                    mainTitle = title,
+                    mainSubtitle = location,
+                    agents = agents,
+                    modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                )
+            },
+            menu = { dismiss ->
+                AgentMenuItems(
+                    items = currentHistory?.entries ?: state.items,
+                    agents = agents,
+                    selectedAgentId = currentAgent?.id,
+                    projectName = currentAgent?.cwd?.trimEnd('/')?.substringAfterLast('/') ?: projectName,
+                    branch = if (currentAgent == null) thread?.gitBranch else currentAgent.gitBranch,
+                    onChooseAgent = ::chooseAgent,
+                    onShowChange = { index ->
+                        if (currentHistory == null) {
+                            following = false
+                            scope.launch { listState.scrollToItem(index + if (state.hasOlder) 1 else 0) }
+                        } else {
+                            scope.launch { currentHistory.listState.scrollToItem(currentHistory.entries.lastIndex - index) }
+                        }
+                    },
+                    dismiss = dismiss,
+                )
+                if (currentHistory != null && state.connection == ConnectionStatus.CONNECTED) {
+                    AgentMenuDivider()
+                    GlassPopupItem(text = stringResource(R.string.agent_refresh), onClick = {
+                        dismiss()
+                        currentHistory.refresh++
+                    })
                 }
             },
             notices = {
@@ -191,16 +222,22 @@ internal fun Conversation(
                         .heightIn(max = windowHeight / 3)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    ClientNotices(state, actions)
+                    if (currentHistory == null) {
+                        ClientNotices(state, actions)
+                    } else {
+                        if (currentHistory.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (state.connection != ConnectionStatus.CONNECTED || currentHistory.error != null) {
+                            Text(currentHistory.error ?: stringResource(R.string.client_disconnected), modifier = Modifier.padding(12.dp))
+                        }
+                    }
                 }
             },
             footer = { backdrop ->
                 Column(
                     Modifier
-                        .widthIn(max = 800.dp)
                         .fillMaxWidth()
                         .testTag("conversation-composer-area")
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(start = 8.dp, top = 4.dp, end = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (state.approvals.isNotEmpty()) {
@@ -211,7 +248,9 @@ internal fun Conversation(
                             Text(stringResource(R.string.approval_pending, state.approvals.size))
                         }
                     }
-                    if (!shortWindow && state.approvals.isEmpty() && state.activeTurnId != null) {
+                    if (!shortWindow && state.approvals.isEmpty() && state.activeTurnId != null && state.plan == null &&
+                        state.goal == null
+                    ) {
                         Text(
                             statusLabel(state.executionStatus.ifBlank { "running" }),
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
@@ -219,80 +258,140 @@ internal fun Conversation(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
-                    Composer(
-                        state = state,
-                        actions = actions,
-                        editorHeight = (windowHeight / 4).coerceIn(40.dp, 160.dp),
-                        tightHeight = tightHeight,
-                        backdrop = backdrop,
-                        onOpenModelMenu = { modelMenu = true },
-                    )
-                }
-            },
-        ) { padding ->
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().testTag("conversation-timeline"),
-                contentPadding = padding,
-                verticalArrangement = if (state.items.isEmpty()) Arrangement.Center else Arrangement.spacedBy(20.dp, Alignment.Bottom),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (state.hasOlder) {
-                    item {
-                        Button(onClick = actions::loadOlder, enabled = canStartThread) {
-                            Text(stringResource(R.string.conversation_older))
-                        }
-                    }
-                }
-                if (state.items.isEmpty()) {
-                    item {
-                        Column(
-                            Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(28.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    if (state.connection == ConnectionStatus.DISCONNECTED && state.selectedThreadId != null && server != null) {
+                        GlassCard(
+                            style = GlassCardDefaults.style(backdrop),
+                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp),
                         ) {
-                            if (!shortWindow) CodexLogo(Modifier.size(44.dp))
-                            Text(
-                                if (projectName.isEmpty()) {
-                                    stringResource(R.string.thread_empty_conversation)
-                                } else {
-                                    stringResource(R.string.conversation_project_prompt, projectName)
-                                },
-                                style = MiuixTheme.textStyles.title2,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (state.selectedThreadId == null) {
-                                Button(
-                                    onClick = actions::newThread,
-                                    enabled = canStartThread,
-                                ) { Text(stringResource(R.string.thread_new)) }
+                            Button(
+                                onClick = { actions.connectServer(server.id) },
+                                enabled = !state.busy,
+                                cornerRadius = CardCornerRadius,
+                                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                colors =
+                                    ButtonDefaults.buttonColors(
+                                        color = Color.Transparent,
+                                        disabledColor = Color.Transparent,
+                                        contentColor = MiuixTheme.colorScheme.onSurface,
+                                    ),
+                            ) {
+                                Text(
+                                    stringResource(R.string.home_reconnect, server.name),
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
-                }
-                items(
-                    state.items,
-                    key = { "${it.turnId}/${it.id}" },
-                    contentType = { it.kind },
-                ) { item ->
-                    Box(
-                        Modifier
-                            .widthIn(max = 800.dp)
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .testTag("conversation-entry/${item.id}"),
-                    ) {
-                        ConversationEntry(
-                            item,
-                            followTail = item === state.items.lastOrNull() && following,
-                            onBrowsePage = {
-                                browsingPage = true
-                                following = false
-                            },
+                    Column(verticalArrangement = Arrangement.spacedBy((-8).dp)) {
+                        key(state.activeServerId, state.selectedThreadId) {
+                            ComposerProgress(state.plan, state.goal, (windowHeight / 4).coerceAtMost(180.dp), backdrop)
+                        }
+                        Composer(
+                            state = state,
+                            actions = actions,
+                            editorHeight = (windowHeight / 4).coerceIn(40.dp, 160.dp),
+                            tightHeight = tightHeight,
+                            backdrop = backdrop,
+                            modelMenu = modelMenu,
                         )
                     }
                 }
+            },
+            aboveFooter = { backdrop ->
+                if (!following) {
+                    GlassIconButton(
+                        onClick = goToLatest,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        size = 40.dp,
+                        backdrop = backdrop,
+                        style = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f),
+                    ) {
+                        Icon(rememberSymbolPainter(MiuixIcons.Symbol.ArrowDown), latestLabel, Modifier.size(22.dp))
+                    }
+                }
+            },
+        ) { mainPadding, agentPadding ->
+            val layout = LocalConversationLayout.current
+            NavigationPager(pages, pager, pageKey = { it?.id ?: 0 }) { agent ->
+                if (agent == null) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().testTag("conversation-timeline"),
+                        contentPadding = mainPadding,
+                        verticalArrangement =
+                            if (state.items.isEmpty()) {
+                                Arrangement.Center
+                            } else {
+                                Arrangement.spacedBy(
+                                    20.dp,
+                                    Alignment.Bottom,
+                                )
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (state.hasOlder) {
+                            item {
+                                Button(onClick = actions::loadOlder, enabled = canEdit) {
+                                    Text(stringResource(R.string.conversation_older))
+                                }
+                            }
+                        }
+                        if (state.items.isEmpty()) {
+                            item {
+                                Column(
+                                    Modifier.widthIn(max = layout.readingWidth).fillMaxWidth().padding(28.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    if (!shortWindow) CodexLogo(Modifier.size(44.dp))
+                                    Text(
+                                        if (projectName.isEmpty()) {
+                                            stringResource(R.string.thread_empty_conversation)
+                                        } else {
+                                            stringResource(R.string.conversation_project_prompt, projectName)
+                                        },
+                                        style = MiuixTheme.textStyles.title2,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                        items(
+                            state.items,
+                            key = { "${it.turnId}/${it.id}" },
+                            contentType = { it.kind },
+                        ) { item ->
+                            Box(
+                                Modifier
+                                    .widthIn(max = layout.readingWidth)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .testTag("conversation-entry/${item.id}"),
+                            ) {
+                                ConversationEntry(item)
+                            }
+                        }
+                    }
+                } else {
+                    AgentTimeline(
+                        agent,
+                        histories.getOrPut(agent.id, ::AgentTimelineState),
+                        state.connection,
+                        actions,
+                        active = pager.layoutInfo.visiblePagesInfo.any { it.key == agent.id },
+                        padding = agentPadding,
+                    )
+                }
             }
+        }
+        if (currentAgent == null && state.canChooseModel()) {
+            NavigationOverlay(pageBackdrop) { sceneBackdrop ->
+                ModelMenuPopup(state, actions, modelMenu, sceneBackdrop)
+            }
+        } else {
+            LaunchedEffect(modelMenu) { modelMenu.dismiss() }
         }
         ShellDialog(
             show = showApprovals && state.approvals.isNotEmpty(),
@@ -303,18 +402,6 @@ internal fun Conversation(
                 if (state.approvals.isNotEmpty()) ApprovalPanel(state, actions)
             }
         }
-        ConversationActionsMenu(
-            state = state,
-            actions = actions,
-            anchor = actionsAnchor,
-            onChooseModel = if (tightHeight) ({ modelMenu = true }) else null,
-            show = showInfoMenu,
-            onDismiss = { showInfoMenu = false },
-            backdrop = pageBackdrop,
-        )
-        if (modelMenu) {
-            ModelPicker(state, actions, pageBackdrop, onDismiss = { modelMenu = false })
-        }
     }
 }
 
@@ -324,7 +411,6 @@ internal fun HeaderButton(
     label: String,
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
-    iconModifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     GlassIconButton(
@@ -338,7 +424,7 @@ internal fun HeaderButton(
                 role = Role.Button
             },
     ) {
-        ClientIcon(glyph, iconModifier.size(24.dp))
+        ClientIcon(glyph, Modifier.size(24.dp))
     }
 }
 
@@ -350,130 +436,8 @@ private suspend fun LazyListState.scrollToLatest(index: Int) {
 }
 
 @Composable
-private fun BoxScope.ConversationActionsMenu(
-    state: ClientState,
-    actions: ClientActions,
-    anchor: GlassPopupAnchor,
-    onChooseModel: (() -> Unit)?,
-    show: Boolean,
-    onDismiss: () -> Unit,
-    backdrop: Backdrop,
-) {
-    val thread = state.threads.firstOrNull { it.id == state.selectedThreadId && it.serverId == state.activeServerId }
-    var action by rememberSaveable(state.activeServerId, state.selectedThreadId) { mutableStateOf<ThreadAction?>(null) }
-    val canEdit = state.connection == ConnectionStatus.CONNECTED && !state.busy && state.selectedThreadId != null
-    val canArchive = canEdit && state.activeTurnId == null && state.approvals.none { it.threadId == state.selectedThreadId }
-    val newThreadLabel = stringResource(R.string.thread_new)
-    val renameLabel = stringResource(R.string.conversation_rename)
-    val archiveLabel = stringResource(R.string.conversation_archive)
-    val modelLabel = stringResource(R.string.conversation_model_settings)
-    GlassIconDropdownMenu(
-        show = show,
-        onDismissRequest = onDismiss,
-        anchor = anchor,
-        anchorContent = { ClientIcon(ClientGlyph.MORE, Modifier.size(24.dp)) },
-        entries =
-            listOf(
-                DropdownEntry(
-                    items =
-                        listOfNotNull(
-                            DropdownItem(
-                                text = newThreadLabel,
-                                enabled = !state.busy,
-                                onClick = {
-                                    onDismiss()
-                                    actions.newThread()
-                                },
-                            ),
-                            onChooseModel?.let { choose ->
-                                DropdownItem(
-                                    text = modelLabel,
-                                    enabled = canEdit && state.models.isNotEmpty() && state.activeTurnId == null,
-                                    onClick = {
-                                        onDismiss()
-                                        choose()
-                                    },
-                                )
-                            },
-                            DropdownItem(
-                                text = renameLabel,
-                                enabled = canEdit,
-                                onClick = {
-                                    onDismiss()
-                                    action = ThreadAction.Rename
-                                },
-                            ),
-                            DropdownItem(
-                                text = archiveLabel,
-                                enabled = canArchive,
-                                onClick = {
-                                    onDismiss()
-                                    action = ThreadAction.Archive
-                                },
-                            ),
-                        ),
-                ),
-            ),
-        backdrop = backdrop,
-    )
-    action?.let { operation ->
-        val rename = operation == ThreadAction.Rename
-        val name = rememberTextFieldState(thread?.title.orEmpty())
-        ShellDialog(
-            show = true,
-            backdrop = backdrop,
-            onDismissRequest = { action = null },
-            title = if (rename) renameLabel else archiveLabel,
-            summary =
-                if (rename) {
-                    null
-                } else {
-                    stringResource(
-                        R.string.conversation_archive_prompt,
-                        thread?.title?.ifBlank { null } ?: stringResource(R.string.thread_untitled),
-                    )
-                },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (rename) {
-                    GlassTextField(
-                        state = name,
-                        modifier = Modifier.fillMaxWidth().focusedImePadding(),
-                        label = stringResource(R.string.conversation_name),
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GlassDialogButton(onClick = { action = null }, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.cancel), style = MiuixTheme.textStyles.button)
-                    }
-                    GlassDialogButton(
-                        onClick = {
-                            action = null
-                            if (rename) actions.renameThread(name.text.toString()) else actions.archiveThread()
-                        },
-                        enabled = if (rename) canEdit && name.text.isNotBlank() else canArchive,
-                        modifier = Modifier.weight(1f),
-                        role = if (rename) GlassDialogButtonRole.Primary else GlassDialogButtonRole.Destructive,
-                    ) {
-                        Text(
-                            if (rename) stringResource(R.string.conversation_save_name) else archiveLabel,
-                            style = MiuixTheme.textStyles.button,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private enum class ThreadAction { Rename, Archive }
-
-@Composable
 internal fun ConversationEntry(
     item: ConversationItem,
-    followTail: Boolean,
-    onBrowsePage: () -> Unit,
 ) {
     var details by rememberSaveable(item.id, item.turnId) { mutableStateOf(false) }
     val isUser = item.kind == "userMessage"
@@ -506,13 +470,13 @@ internal fun ConversationEntry(
                 if (isUser) {
                     Modifier
                         .widthIn(max = 620.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(CardCornerRadius))
                         .background(MiuixTheme.colorScheme.surfaceContainerHigh)
                         .padding(horizontal = 18.dp, vertical = 12.dp)
                 } else {
                     Modifier.fillMaxWidth()
                 },
-            ) { if (item.text.isNotEmpty()) CodexMarkdown(item.text, followTail = followTail, onBrowsePage = onBrowsePage) }
+            ) { if (item.text.isNotEmpty()) CodexMarkdown(item.text) }
             if (item.text.isNotBlank()) {
                 CopyMessage(
                     item.text,
@@ -560,8 +524,6 @@ internal fun ConversationEntry(
                 if (item.text.isNotEmpty()) {
                     CodexMarkdown(
                         item.text,
-                        followTail = followTail,
-                        onBrowsePage = onBrowsePage,
                         format =
                             when (item.kind) {
                                 "plan", "reasoning" -> TranscriptFormat.Markdown
@@ -571,7 +533,7 @@ internal fun ConversationEntry(
                     )
                 }
                 if (item.details.isNotBlank() && item.details != item.text) {
-                    CodexMarkdown(item.details, followTail = followTail, onBrowsePage = onBrowsePage, format = TranscriptFormat.PlainText)
+                    CodexMarkdown(item.details, format = TranscriptFormat.PlainText)
                 }
             }
         }
@@ -611,11 +573,10 @@ private fun Composer(
     editorHeight: Dp,
     tightHeight: Boolean,
     backdrop: Backdrop,
-    onOpenModelMenu: () -> Unit,
+    modelMenu: ModelMenuState,
 ) {
     val connected = state.connection == ConnectionStatus.CONNECTED
     val running = state.activeTurnId != null
-    val canConfigure = connected && !running && !state.busy
     val canSend =
         connected && !state.busy && !state.requiresLogin &&
             state.selectedThreadId != null && !running && state.draft.isNotBlank()
@@ -654,9 +615,8 @@ private fun Composer(
         }
     }
     GlassCard(
-        modifier = Modifier.fillMaxWidth().focusedImePadding(),
+        modifier = Modifier.fillMaxWidth().focusedImePadding().testTag("conversation-composer-card"),
         style = GlassCardDefaults.style(backdrop, containerColor = MiuixTheme.colorScheme.surfaceContainerHigh),
-        cornerRadius = 28.dp,
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -689,134 +649,26 @@ private fun Composer(
                         insideMargin = DpSize(4.dp, 8.dp),
                         textStyle = MiuixTheme.textStyles.body1,
                         colors =
-                            GlassTextFieldDefaults.textFieldColors(backgroundColor = Color.Transparent),
+                            GlassTextFieldDefaults.textFieldColors(backgroundColor = Color.Transparent, borderColor = Color.Transparent),
+                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
                         minLines = 1,
                         maxLines = 6,
                     )
                 }
-                if (tightHeight) sendControl()
+                if (tightHeight) {
+                    if (state.models.isNotEmpty()) ModelPicker(state, modelMenu, compact = true)
+                    sendControl()
+                }
             }
             if (!tightHeight) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                 ) {
-                    val model = state.currentModel()
-                    val modelName = model?.label ?: state.selectedModel ?: stringResource(R.string.conversation_default_model)
-                    val effort = state.selectedEffort ?: model?.defaultEffort
-                    Row(
-                        Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.Start,
-                    ) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(
-                                        enabled = canConfigure && state.models.isNotEmpty(),
-                                        role = Role.Button,
-                                        onClickLabel = stringResource(R.string.conversation_model_settings),
-                                        onClick = onOpenModelMenu,
-                                    ).heightIn(min = 48.dp)
-                                    .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                modelName,
-                                modifier = Modifier.weight(1f, fill = false),
-                                style = MiuixTheme.textStyles.footnote1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (effort != null) Text(effortLabel(effort), style = MiuixTheme.textStyles.footnote1)
-                            if (canConfigure && state.models.isNotEmpty()) ClientIcon(ClientGlyph.DOWN, Modifier.size(16.dp))
-                        }
-                    }
+                    ModelPicker(state, modelMenu, compact = false, modifier = Modifier.weight(1f, fill = false))
                     sendControl()
                 }
-            }
-        }
-    }
-}
-
-private fun ClientState.currentModel() =
-    if (selectedModel == null) models.firstOrNull { it.isDefault } else models.firstOrNull { it.id == selectedModel }
-
-@Composable
-private fun effortLabel(effort: String): String =
-    when (effort) {
-        "none" -> stringResource(R.string.effort_none)
-        "minimal" -> stringResource(R.string.effort_minimal)
-        "low" -> stringResource(R.string.effort_low)
-        "medium" -> stringResource(R.string.effort_medium)
-        "high" -> stringResource(R.string.effort_high)
-        "xhigh" -> stringResource(R.string.effort_xhigh)
-        "max" -> stringResource(R.string.effort_max)
-        "ultra" -> stringResource(R.string.effort_ultra)
-        "persistent" -> stringResource(R.string.effort_persistent)
-        else -> effort
-    }
-
-@Composable
-private fun ModelPicker(
-    state: ClientState,
-    actions: ClientActions,
-    backdrop: Backdrop,
-    onDismiss: () -> Unit,
-) {
-    val model = state.currentModel()
-    var choosingModel by rememberSaveable { mutableStateOf(model?.efforts.isNullOrEmpty()) }
-    val enabled = state.connection == ConnectionStatus.CONNECTED && state.activeTurnId == null && !state.busy
-    ShellDialog(
-        show = true,
-        onDismissRequest = onDismiss,
-        backdrop = backdrop,
-        title = stringResource(if (choosingModel) R.string.conversation_pick_model else R.string.conversation_pick_effort),
-    ) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            key(choosingModel) {
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    if (choosingModel) {
-                        state.models.forEach { option ->
-                            RadioButtonPreference(
-                                title = option.label,
-                                summary = if (option.isDefault) stringResource(R.string.conversation_default_model) else null,
-                                selected = model?.id == option.id,
-                                enabled = enabled,
-                                onClick = {
-                                    if (model?.id != option.id) actions.selectModel(option.id)
-                                    if (option.efforts.isEmpty()) onDismiss() else choosingModel = false
-                                },
-                            )
-                        }
-                    } else {
-                        Button(
-                            onClick = { choosingModel = true },
-                            enabled = enabled,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.conversation_model, model?.label.orEmpty()))
-                            ClientIcon(ClientGlyph.DOWN, Modifier.size(16.dp))
-                        }
-                        model?.efforts?.forEach { effort ->
-                            RadioButtonPreference(
-                                title = effortLabel(effort),
-                                summary = if (effort == model.defaultEffort) stringResource(R.string.effort_default) else null,
-                                selected = effort == (state.selectedEffort ?: model.defaultEffort),
-                                enabled = enabled,
-                                onClick = {
-                                    actions.selectEffort(effort)
-                                    onDismiss()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            GlassDialogButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.dismiss))
             }
         }
     }

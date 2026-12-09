@@ -52,6 +52,7 @@ private val LogoClickableSize = 56.dp
 private val LogoSidebarIconSize = 28.dp
 
 private const val LOGO_SIDEBAR_HOLD_MILLIS = 3_000L
+private const val LOGO_PIN_HOLD_MILLIS = 1_000L
 
 private const val LOGO_SWAP_MILLIS = 140
 
@@ -60,10 +61,6 @@ private const val LOGO_SWAP_SCALE = 0.72f
 internal const val NAVIGATION_LOGO_BRAND_TAG = "navigation_logo_brand"
 internal const val NAVIGATION_LOGO_SIDEBAR_TAG = "navigation_logo_sidebar"
 
-/**
- * Each tap restarts the Sidebar icon hold; leaving hover restores the brand tile immediately.
- * Both visuals are decorative, so the header retains the toggle action's accessibility label.
- */
 @Composable
 internal fun NavigationLogo(
     expanded: Boolean,
@@ -85,16 +82,16 @@ internal fun NavigationLogo(
     var holdToken by remember { mutableIntStateOf(0) }
     var holdActive by remember { mutableStateOf(false) }
     // A new token cancels the previous deadline even when the hold is already active.
-    LaunchedEffect(holdToken) {
+    LaunchedEffect(holdToken, pin) {
         if (holdToken == 0) return@LaunchedEffect
         holdActive = true
-        delay(LOGO_SIDEBAR_HOLD_MILLIS.milliseconds)
+        delay(if (pin) LOGO_PIN_HOLD_MILLIS.milliseconds else LOGO_SIDEBAR_HOLD_MILLIS.milliseconds)
         holdActive = false
     }
-    LaunchedEffect(hovered) {
-        if (!hovered) holdActive = false
+    LaunchedEffect(hovered, pin) {
+        if (!pin && !hovered) holdActive = false
     }
-    val showSidebar = pin || hovered || holdActive
+    val showSidebar = holdActive || (!pin && hovered)
     Box(
         modifier =
             Modifier

@@ -1,7 +1,10 @@
 package com.cy.codex.ui.screen
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,9 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -27,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -73,6 +82,7 @@ internal fun ProjectThreadList(
     onNewProjectThread: (ProjectWorkspace) -> Unit,
     onSelect: (String, String) -> Unit,
     showSetupAction: Boolean = true,
+    onContextMenu: (ThreadSummary, Rect) -> Unit,
 ) {
     var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) }
     var searching by rememberSaveable { mutableStateOf(query.text.isNotEmpty()) }
@@ -102,10 +112,9 @@ internal fun ProjectThreadList(
     val locations = remember(groups) { groups.associateBy { it.first.serverId to it.first.cwd } }
     val recent =
         remember(state.threads, locations) {
-            state.threads.filter {
-                it.parentThreadId == null &&
-                    (it.serverId to it.cwd) in locations
-            }
+            state.threads
+                .filter { it.parentThreadId == null && (it.serverId to it.cwd) in locations }
+                .sortedByDescending { it.updatedAt }
         }
     val searchingByText = term.isNotEmpty()
     val searchLabel = stringResource(R.string.thread_search)
@@ -116,25 +125,51 @@ internal fun ProjectThreadList(
                 connected && thread.serverId == state.activeServerId && it.isNotBlank() && it != "idle" &&
                     it != "notLoaded"
             }
+        val rowKey = "${if (inProject) "project" else "recent"}-chat/${thread.serverId}/${thread.id}"
+        var bounds by remember { mutableStateOf(Rect.Zero) }
         NavigationMenuItem(
             title = thread.title.ifBlank { thread.preview.ifBlank { stringResource(R.string.thread_untitled) } },
             summary =
                 when {
-                    status != null -> statusLabel(status)
-                    searchingByText && thread.preview.contains(term, ignoreCase = true) -> thread.preview
-                    !inProject -> project.name
-                    else -> null
+                    !inProject -> {
+                        stringResource(
+                            R.string.workspace_location,
+                            status?.let { statusLabel(it) } ?: project.name,
+                            locations.getValue(thread.serverId to thread.cwd).second.name,
+                        )
+                    }
+
+                    status != null -> {
+                        statusLabel(status)
+                    }
+
+                    searchingByText && thread.preview.contains(term, ignoreCase = true) -> {
+                        thread.preview
+                    }
+
+                    else -> {
+                        null
+                    }
+                },
+            icon =
+                if (inProject) {
+                    null
+                } else {
+                    { Box(Modifier.padding(end = 8.dp)) { ServerStatusDot(state.connectionFor(thread.serverId)) } }
                 },
             selected = selected,
-            enabled = !state.busy,
+            enabled = !state.busy || state.restoring,
             modifier =
                 Modifier
-                    .padding(start = if (inProject) 20.dp else 0.dp)
-                    .testTag("${if (inProject) "project" else "recent"}-chat/${thread.serverId}/${thread.id}"),
+                    .padding(
+                        start = if (inProject) 20.dp else 0.dp,
+                    ).onGloballyPositioned { bounds = it.boundsInWindow() }
+                    .testTag(rowKey),
+            onContextMenu = { onContextMenu(thread, bounds) },
             onClick = { onSelect(project.id, thread.id) },
         )
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = 10.dp, top = 4.dp, end = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.app_name),
@@ -195,7 +230,6 @@ internal fun ProjectThreadList(
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 8.dp),
         ) {
             item(key = "projects-heading") {
                 SectionHeader(
@@ -246,22 +280,29 @@ internal fun ProjectThreadList(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Column {
-                                    Text(
-                                        project.name,
-                                        style = MiuixTheme.textStyles.body2,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (state.servers.size > 1 || searchingByText) {
+                                BoxWithConstraints(Modifier.weight(1f)) {
+                                    val serverWidth = maxWidth * 0.48f
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Text(
-                                            stringResource(R.string.workspace_location, server.name, project.cwd),
+                                            project.name,
+                                            modifier = Modifier.weight(1f),
+                                            style = MiuixTheme.textStyles.body2,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            server.name,
+                                            modifier = Modifier.widthIn(max = serverWidth),
                                             style = MiuixTheme.textStyles.footnote2,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        ServerStatusDot(state.connectionFor(server.id))
                                     }
                                 }
                             }
@@ -271,7 +312,7 @@ internal fun ProjectThreadList(
                         }
                     }
                     if (!open) return@forEach
-                    val online = connected && state.activeServerId == server.id
+                    val online = state.connectionFor(server.id) == ConnectionStatus.CONNECTED
                     if (online && threads.isEmpty()) {
                         item(key = "empty:${project.id}") { MenuNote(stringResource(R.string.thread_empty)) }
                     }
@@ -288,14 +329,14 @@ internal fun ProjectThreadList(
                             )
                         }
                     }
-                    if (!online) {
+                    if (state.connectionFor(server.id) == ConnectionStatus.DISCONNECTED) {
                         item(key = "connect:${project.id}") {
                             BasicComponent(
                                 modifier = Modifier.padding(start = 20.dp),
                                 insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 onClick = { actions.openProject(project.id) },
                                 role = Role.Button,
-                                enabled = !state.busy,
+                                enabled = !state.busy || state.restoring,
                             ) {
                                 Text(
                                     stringResource(R.string.workspace_connect_load, server.name),
@@ -333,6 +374,26 @@ internal fun ProjectThreadList(
         }
     }
 }
+
+@Composable
+private fun ServerStatusDot(status: ConnectionStatus) {
+    val color =
+        when (status) {
+            ConnectionStatus.CONNECTED -> Color(0xFF00AC55)
+            ConnectionStatus.CONNECTING, ConnectionStatus.VERIFYING_HOST -> Color(0xFFE5A600)
+            ConnectionStatus.DISCONNECTED -> Color(0xFFE34D59)
+        }
+    val label = stringResource(status.labelResource())
+    Box(Modifier.size(8.dp).background(color, CircleShape).semantics { contentDescription = label })
+}
+
+internal fun ConnectionStatus.labelResource(): Int =
+    when (this) {
+        ConnectionStatus.DISCONNECTED -> R.string.connection_disconnected
+        ConnectionStatus.CONNECTING -> R.string.connection_connecting
+        ConnectionStatus.VERIFYING_HOST -> R.string.connection_verifying
+        ConnectionStatus.CONNECTED -> R.string.connection_connected
+    }
 
 @Composable
 private fun SectionHeader(

@@ -7,10 +7,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -58,7 +57,6 @@ import com.cy.codex.ui.component.PasswordOutputTransform
 import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.component.focusedImePadding
 import com.cy.codex.ui.styles.NavigationPage
-import com.cy.codex.ui.styles.shellWindowInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -77,6 +75,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ConnectionScreen(
     state: ClientState,
     actions: ClientActions,
+    pageInsets: WindowInsets,
     modifier: Modifier = Modifier,
     addServerRequested: Boolean = false,
     onAddServerHandled: () -> Unit,
@@ -86,7 +85,7 @@ internal fun ConnectionScreen(
     section: SettingsSection = SettingsSection.Connections,
 ) {
     if (section == SettingsSection.System) {
-        SystemSettingsScreen(modifier)
+        SystemSettingsScreen(modifier, pageInsets)
         return
     }
     var accountOnly by rememberSaveable { mutableStateOf(false) }
@@ -111,6 +110,7 @@ internal fun ConnectionScreen(
             key(editingId, accountOnly) {
                 ServerEditor(
                     accountOnly = accountOnly,
+                    pageInsets = pageInsets,
                     server = state.servers.find { it.id == editingId },
                     state = state,
                     actions = actions,
@@ -127,6 +127,7 @@ internal fun ConnectionScreen(
             RemoteConnectionsScreen(
                 state = state,
                 actions = actions,
+                pageInsets = pageInsets,
                 modifier = Modifier,
                 backdrop = backdrop,
                 onAddAccount = {
@@ -179,6 +180,7 @@ private enum class AuthenticationMethod(
 @Composable
 private fun ServerEditor(
     accountOnly: Boolean,
+    pageInsets: WindowInsets,
     server: RemoteServer?,
     state: ClientState,
     actions: ClientActions,
@@ -302,7 +304,7 @@ private fun ServerEditor(
             .fillMaxSize()
             .focusedImePadding()
             .verticalScroll(rememberScrollState())
-            .windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Vertical))
+            .windowInsetsPadding(pageInsets)
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -46,13 +46,11 @@
     <string name="conversation_draft">聊天消息</string>
     <string name="conversation_placeholder">随心输入</string>
     <string name="conversation_back">返回聊天列表</string>
-    <string name="conversation_actions">聊天操作</string>
     <string name="conversation_copy">复制%1$s的消息</string>
     <string name="conversation_send">发送消息</string>
     <string name="conversation_interrupt">停止生成</string>
     <string name="conversation_older">加载更早的消息</string>
     <string name="conversation_latest">回到最新消息</string>
-    <string name="conversation_model">模型：%1$s</string>
     <string name="conversation_default_model">服务器默认</string>
     <string name="conversation_user">你</string>
     <string name="conversation_agent">Codex</string>

@@ -27,14 +27,16 @@ class SessionService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
-        var lastStatus = SessionStatus(app.session.state.value)
+        var lastStatus =
+            app.session.state.value
+                .serviceStatus()
         startForeground(SessionNotifications.CONNECTION_ID, lastStatus.notification())
-        if (intent?.action == DISCONNECT) app.session.disconnect()
+        if (intent?.action == DISCONNECT) app.session.disconnectAll()
         observer?.cancel()
         observer =
             scope.launch {
                 app.session.state
-                    .map(::SessionStatus)
+                    .map { it.serviceStatus() }
                     .distinctUntilChanged()
                     .collect { status ->
                         app.notifications.syncRequests(status.serverId, status.approvals)
@@ -70,10 +72,23 @@ class SessionService : Service() {
         val activity: AgentActivity,
         val serverId: String?,
         val approvals: List<PendingApproval>,
-    ) {
-        constructor(
-            state: ClientState,
-        ) : this(state.connection, state.profile.host, state.agentActivity(), state.activeServerId, state.approvals)
+    )
+
+    private fun ClientState.serviceStatus(): SessionStatus {
+        val background =
+            if (connection == ConnectionStatus.CONNECTED || connection == ConnectionStatus.CONNECTING) {
+                null
+            } else {
+                servers.firstOrNull { backgroundConnections[it.id] == ConnectionStatus.CONNECTED }
+                    ?: servers.firstOrNull { backgroundConnections[it.id] == ConnectionStatus.CONNECTING }
+            }
+        return SessionStatus(
+            background?.let { connectionFor(it.id) } ?: connection,
+            background?.profile?.host ?: profile.host,
+            agentActivity(),
+            activeServerId,
+            approvals,
+        )
     }
 
     private fun SessionStatus.notification() = app.notifications.connection(connection, host, activity)

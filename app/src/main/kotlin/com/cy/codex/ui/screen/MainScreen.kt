@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
@@ -53,10 +56,13 @@ import com.cy.codex.ui.component.ClientIcon
 import com.cy.codex.ui.component.CodexLogo
 import com.cy.codex.ui.component.NavigationLogo
 import com.cy.codex.ui.component.ShellDialog
+import com.cy.codex.ui.styles.CardCornerRadius
+import com.cy.codex.ui.styles.HoldNavigationPreview
 import com.cy.codex.ui.styles.Navigation
 import com.cy.codex.ui.styles.NavigationMenuItem
 import com.cy.codex.ui.styles.NavigationPage
 import com.cy.codex.ui.styles.availableWidth
+import com.cy.codex.ui.styles.screenEdgeBlurHeight
 import com.cy.codex.ui.styles.shellSurfaceTones
 import com.cy.codex.ui.styles.shellWindowInsets
 import kotlinx.coroutines.launch
@@ -70,6 +76,8 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassPopup
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Messages
@@ -115,6 +123,12 @@ fun MainScreen(
     var addingServerForSession by rememberSaveable { mutableStateOf(false) }
     var addServerRequested by rememberSaveable { mutableStateOf(false) }
     var showRequests by rememberSaveable { mutableStateOf(false) }
+    var threadMenuOpen by remember { mutableStateOf(false) }
+    var threadMenuAnchor by remember { mutableStateOf(Rect.Zero) }
+    var actionServer by rememberSaveable { mutableStateOf<String?>(null) }
+    var actionThread by rememberSaveable { mutableStateOf<String?>(null) }
+    var threadAction by rememberSaveable { mutableStateOf<ThreadAction?>(null) }
+    val actionTarget = actionThread?.let { id -> state.threads.firstOrNull { it.serverId == actionServer && it.id == id } }
     val query = rememberTextFieldState()
     val listState = rememberLazyListState()
     val pageState = rememberSaveableStateHolder()
@@ -149,12 +163,8 @@ fun MainScreen(
         showOverview = false
     }
 
-    val conversationActions =
-        object : ClientActions by actions {
-            override fun newThread() = openProjectPicker(false)
-        }
     val notices: @Composable () -> Unit = {
-        ClientNotices(state, actions, showReconnect = false)
+        ClientNotices(state, actions)
         if (state.approvals.isNotEmpty()) {
             Button(onClick = { showRequests = true }) {
                 Text(stringResource(R.string.approval_pending, state.approvals.size))
@@ -162,13 +172,10 @@ fun MainScreen(
         }
     }
 
-    BoxWithConstraints(
-        modifier
-            .fillMaxSize()
-            .layerBackdrop(dialogBackdrop)
-            .background(shellSurfaceTones().background),
-    ) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         val compact = shellWindowInsets.availableWidth(maxWidth) < 720.dp
+        val edgeHeight = screenEdgeBlurHeight(maxHeight)
+        val pageInsets = shellWindowInsets.only(WindowInsetsSides.Vertical).union(WindowInsets(top = edgeHeight, bottom = edgeHeight))
 
         fun showMenu(target: Destination) {
             if (destination != target) {
@@ -190,6 +197,7 @@ fun MainScreen(
         val menu: @Composable (Destination, () -> Unit) -> Unit = { target, dismiss ->
             when (target) {
                 Destination.Chats -> {
+                    HoldNavigationPreview(threadMenuOpen || threadAction != null)
                     pageState.SaveableStateProvider("workspace-menu") {
                         Column(Modifier.fillMaxSize().testTag("workspace-menu")) {
                             ProjectThreadList(
@@ -197,6 +205,12 @@ fun MainScreen(
                                 actions = actions,
                                 query = query,
                                 listState = listState,
+                                onContextMenu = { thread, bounds ->
+                                    actionServer = thread.serverId
+                                    actionThread = thread.id
+                                    threadMenuAnchor = bounds
+                                    threadMenuOpen = true
+                                },
                                 showSetupAction = compact,
                                 visibleThreadId = visibleThreadId,
                                 onNewThread = {
@@ -233,10 +247,12 @@ fun MainScreen(
             }
         }
         Navigation(
+            modifier = Modifier.layerBackdrop(dialogBackdrop).background(shellSurfaceTones().background),
             singlePane = compact,
             listVisible = dockedMenu,
             railPinned = railPinned,
             blurSystemBars = visibleThreadId == null,
+            edgeToEdgeContent = visibleThreadId != null,
             header = {
                 NavigationLogo(expanded = if (compact) railPinned else dockedMenu, pin = compact) {
                     if (compact) railPinned = !railPinned else dockedMenu = !dockedMenu
@@ -267,20 +283,23 @@ fun MainScreen(
                     var shown by remember { mutableStateOf(state) }
                     if (state.selectedThreadId == page.thread && state.activeServerId == page.server) shown = state
                     pageState.SaveableStateProvider("conversation/${page.server}/${page.thread}") {
-                        AgentConversations(shown, conversationActions, onBack = ::backToChats)
+                        AgentConversations(shown, actions, onBack = ::backToChats)
                     }
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        if (state.busy || state.connection == ConnectionStatus.CONNECTING || state.error != null ||
-                            (state.requiresLogin && state.connection == ConnectionStatus.CONNECTED) || state.approvals.isNotEmpty()
-                        ) {
-                            Column(Modifier.windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Top))) { notices() }
+                        val hasNotices =
+                            state.busy || state.connection == ConnectionStatus.CONNECTING || state.error != null ||
+                                (state.requiresLogin && state.connection == ConnectionStatus.CONNECTED) || state.approvals.isNotEmpty()
+                        if (hasNotices) {
+                            Column(Modifier.windowInsetsPadding(pageInsets.only(WindowInsetsSides.Top))) { notices() }
                         }
+                        val bodyInsets = if (hasNotices) pageInsets.only(WindowInsetsSides.Bottom) else pageInsets
                         if (page is BodyPage.Settings) {
                             pageState.SaveableStateProvider(page.section) {
                                 ConnectionScreen(
                                     state = state,
                                     actions = actions,
+                                    pageInsets = bodyInsets,
                                     modifier = Modifier.weight(1f),
                                     section = page.section,
                                     addServerRequested = page == body && addServerRequested,
@@ -293,13 +312,48 @@ fun MainScreen(
                         } else {
                             WorkspaceHome(
                                 state,
-                                Modifier.weight(1f).windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Vertical)),
+                                Modifier.weight(1f).windowInsetsPadding(bodyInsets),
                             ) {
                                 openProjectPicker(projectOnly = state.projects.isEmpty() && state.servers.isNotEmpty())
                             }
                         }
                     }
                 }
+            }
+        }
+        val canRename = actionTarget != null && !state.busy && state.connectionFor(actionTarget.serverId) == ConnectionStatus.CONNECTED
+        val canArchive = actionTarget != null && state.canArchiveThread(actionTarget)
+        GlassPopup(
+            show = threadMenuOpen && actionTarget != null,
+            onDismissRequest = { threadMenuOpen = false },
+            anchorBounds = threadMenuAnchor,
+            backdrop = dialogBackdrop,
+            cornerRadius = CardCornerRadius,
+        ) {
+            GlassPopupItem(text = stringResource(R.string.conversation_rename), enabled = canRename, onClick = {
+                threadMenuOpen = false
+                threadAction = ThreadAction.Rename
+            })
+            GlassPopupItem(text = stringResource(R.string.conversation_archive), enabled = canArchive, onClick = {
+                threadMenuOpen = false
+                threadAction = ThreadAction.Archive
+            })
+        }
+        if (actionTarget != null) {
+            threadAction?.let { operation ->
+                ThreadActionDialog(
+                    operation = operation,
+                    thread = actionTarget,
+                    enabled = if (operation == ThreadAction.Rename) canRename else canArchive,
+                    actions = actions,
+                    backdrop = dialogBackdrop,
+                    onDismiss = { threadAction = null },
+                )
+            }
+        } else if (threadMenuOpen || threadAction != null) {
+            LaunchedEffect(Unit) {
+                threadMenuOpen = false
+                threadAction = null
             }
         }
     }
@@ -346,7 +400,7 @@ private fun SettingsMenu(
             .testTag("settings-menu")
             .verticalScroll(rememberScrollState())
             .selectableGroup()
-            .padding(12.dp),
+            .padding(start = 12.dp, top = 12.dp, end = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
@@ -415,7 +469,6 @@ private fun WorkspaceHome(
 internal fun ClientNotices(
     state: ClientState,
     actions: ClientActions,
-    showReconnect: Boolean = true,
 ) {
     if (state.busy || state.connection == ConnectionStatus.CONNECTING) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -440,13 +493,6 @@ internal fun ClientNotices(
                 }
                 Button(onClick = { uriHandler.openUri(login.url) }) { Text(stringResource(R.string.login_open)) }
                 Button(onClick = actions::cancelLogin, enabled = !state.busy) { Text(stringResource(R.string.login_cancel)) }
-            }
-        }
-    } else if (showReconnect && state.connection == ConnectionStatus.DISCONNECTED && state.selectedThreadId != null) {
-        state.activeServerId?.let { id ->
-            val server = state.servers.find { it.id == id } ?: return@let
-            Button(onClick = { actions.connectServer(id) }, enabled = !state.busy) {
-                Text(stringResource(R.string.home_reconnect, server.name))
             }
         }
     }

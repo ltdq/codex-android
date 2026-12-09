@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,18 +40,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -83,7 +86,6 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.zIndex
 import com.cy.codex.R
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -126,12 +128,12 @@ internal fun <T> NavigationPage(
 }
 
 @Composable
-internal fun NavigationPager(
-    pages: List<String>,
-    content: @Composable (page: String, active: Boolean, navigate: (String) -> Unit) -> Unit,
+internal fun <T> NavigationPager(
+    pages: State<List<T>>,
+    pager: PagerState,
+    pageKey: (T) -> Any,
+    content: @Composable (T) -> Unit,
 ) {
-    val pager = rememberPagerState { pages.size }
-    val scope = rememberCoroutineScope()
     val reveal = LocalRevealNavigationRail.current
     val threshold = with(LocalDensity.current) { 48.dp.toPx() }
     val boundary =
@@ -165,21 +167,14 @@ internal fun NavigationPager(
         }
     HorizontalPager(
         state = pager,
-        key = { pages[it] },
+        key = { pageKey(pages.value[it]) },
         reverseLayout = LocalLayoutDirection.current == LayoutDirection.Rtl,
-        userScrollEnabled = pages.size > 1,
+        userScrollEnabled = pages.value.size > 1,
         modifier = Modifier.fillMaxSize().nestedScroll(boundary),
         flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = NavMotion.Default.commit.animation()),
         overscrollEffect = null,
     ) { index ->
-        content(pages[index], index == pager.settledPage) { target ->
-            val position = pages.indexOf(target)
-            if (position >=
-                0
-            ) {
-                scope.launch { pager.animateScrollToPage(position, animationSpec = NavMotion.Default.programmatic.animation()) }
-            }
-        }
+        content(pages.value[index])
     }
 }
 
@@ -208,6 +203,7 @@ fun Navigation(
     singlePane: Boolean = false,
     railPinned: Boolean = false,
     previewCard: (@Composable BoxScope.(key: Any, dismiss: () -> Unit) -> Unit)? = null,
+    edgeToEdgeContent: Boolean = false,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val tones = shellSurfaceTones()
@@ -254,7 +250,9 @@ fun Navigation(
                 Box(Modifier.fillMaxSize()) {
                     val renderPreview = latestPreview
                     if (previewKey != null && renderPreview != null) {
-                        key(previewKey) { renderPreview(previewKey, previewState::dismiss) }
+                        CompositionLocalProvider(LocalNavigationPreview provides previewState) {
+                            key(previewKey) { renderPreview(previewKey, previewState::dismiss) }
+                        }
                     } else {
                         latestList?.invoke(this)
                     }
@@ -276,7 +274,10 @@ fun Navigation(
         } else {
             Modifier
         }
-    Box(modifier = modifier.fillMaxSize().then(revealGesture).navigationOutsidePress(previewState, hoverState) { logoBounds }) {
+    NavigationOverlayHost(
+        modifier = modifier.fillMaxSize(),
+        sceneModifier = revealGesture.navigationOutsidePress(previewState, hoverState) { logoBounds },
+    ) {
         CompositionLocalProvider(
             LocalNavigationHover provides hoverState,
             LocalNavigationLogoBounds provides reportLogo,
@@ -284,6 +285,7 @@ fun Navigation(
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val usableWidth = windowInsets.availableWidth(maxWidth)
+                val edgeHeight = screenEdgeBlurHeight(maxHeight)
                 val listWidth =
                     if (!singlePane) {
                         layout.listCardWidth(usableWidth)
@@ -306,10 +308,8 @@ fun Navigation(
                 dock.targetState = dockVisible
                 val expansion = dock.progress()
                 val previewExpansion = previewState.visible.progress()
-                // The dock moves the reading column without remeasuring its contents.
-                val dockStart =
-                    layout.cardMargin + layout.railWidth + layout.cardSpacing +
-                        if (showListCard) listWidth + layout.cardSpacing else 0.dp
+                val railEnd = layout.cardMargin + layout.railWidth + layout.cardSpacing
+                val dockStart = railEnd + if (showListCard) listWidth + layout.cardSpacing else 0.dp
                 val pageClearance = if (singlePane) 0.dp else dockStart + layout.cardMargin
                 val startPadding =
                     when {
@@ -319,14 +319,27 @@ fun Navigation(
                     }
                 Box(Modifier.fillMaxSize().layerBackdrop(shellBackdrop)) {
                     background()
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(windowInsets.only(WindowInsetsSides.Horizontal))
-                            .offset(x = startPadding)
-                            .padding(end = pageClearance),
-                        content = content,
-                    )
+                    val direction = LocalLayoutDirection.current
+                    val safe = windowInsets.asPaddingValues()
+                    val conversationLayout =
+                        ConversationLayout(
+                            start = safe.calculateStartPadding(direction) + if (singlePane) 0.dp else lerp(railEnd, dockStart, expansion),
+                            end = safe.calculateEndPadding(direction) + if (singlePane) 0.dp else layout.cardMargin,
+                            readingWidth = (usableWidth - pageClearance).coerceIn(0.dp, 800.dp),
+                            bottomMargin = layout.cardMargin,
+                        )
+                    val pageModifier =
+                        if (edgeToEdgeContent) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .windowInsetsPadding(windowInsets.only(WindowInsetsSides.Horizontal))
+                                .offset(x = startPadding)
+                                .padding(end = pageClearance)
+                        }
+                    CompositionLocalProvider(LocalConversationLayout provides conversationLayout) {
+                        Box(Modifier.fillMaxSize().then(pageModifier), content = content)
+                    }
                 }
                 // The cards float above the page and stay inside the safe area. Their derived
                 // hover layer replays the page recorded above.
@@ -336,7 +349,7 @@ fun Navigation(
                         .onGloballyPositioned { hoverCoordinates = it }
                         .layerBackdrop(hoverBackdrop),
                 ) {
-                    if (blurSystemBars) ScreenEdgeBlur(shellBackdrop)
+                    if (blurSystemBars) ScreenEdgeBlur(shellBackdrop, height = edgeHeight)
                     AnimatedVisibility(
                         visible = !singlePane || railVisible || railPinned,
                         enter = slideInHorizontally { if (rtl) it else -it },
@@ -480,7 +493,7 @@ private fun NavigationRailCard(
 ) {
     GlassCard(
         style = style,
-        modifier = Modifier.width(layout.railWidth).fillMaxHeight(),
+        modifier = Modifier.width(layout.railWidth).fillMaxHeight().testTag("navigation_rail_surface"),
         cornerRadius = layout.cardCornerRadius,
     ) {
         Column(
@@ -570,14 +583,14 @@ class NavigationScope internal constructor(
             item(key = key, contentType = "navigationItem") {
                 val showLabel =
                     itemLabelsEnabled ||
-                        (singlePane && previewState.visible.targetState && previewState.anchor?.key == key)
+                        (singlePane && previewState.visible.targetState && !previewState.openedByHover && previewState.anchor?.key == key)
                 // Both gesture wrappers must share the tile's touch bounds.
                 NavigationSecondaryMenuOptionTrigger(
                     state = previewState,
                     itemKey = key,
                     enabled = previewEnabled && enabled,
                     onActivate = onClick,
-                    tapOnly = singlePane,
+                    toggleOnTap = singlePane,
                 ) { activate ->
                     NavigationItemHoverLabel(
                         text = label,

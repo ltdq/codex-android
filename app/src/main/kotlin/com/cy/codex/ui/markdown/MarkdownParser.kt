@@ -51,7 +51,7 @@ internal object MarkdownParser {
         if (source.length <= CACHE_CHARACTERS) synchronized(cache) { cache[source]?.let { return it } }
         val result =
             try {
-                paginateMarkdown(blocks(parser.parse(source)))
+                MarkdownDocument(blocks(parser.parse(source)))
             } catch (_: IllegalArgumentException) {
                 // The CommonMark table extension can reject excessive synthetic cells.
                 plainTextDocument(source).copy(literalFallback = true)
@@ -86,9 +86,7 @@ internal object MarkdownParser {
                     }
 
                     is FencedCodeBlock -> {
-                        listOf(
-                            MarkdownBlock.Code(node.literal, node.info.trim().substringBefore(' ')),
-                        )
+                        listOf(MarkdownBlock.Code(node.literal, node.info.trim().substringBefore(' ')))
                     }
 
                     is IndentedCodeBlock -> {
@@ -172,7 +170,7 @@ internal object MarkdownParser {
                             .map { cell ->
                                 val content = runs(cell)
                                 MarkdownCell(
-                                    pages = runPages(content).toList(),
+                                    runs = content,
                                     textLength = content.sumOf { it.text.length },
                                     alignment =
                                         when (cell.alignment) {

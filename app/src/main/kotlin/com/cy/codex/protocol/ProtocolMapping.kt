@@ -1,13 +1,35 @@
 package com.cy.codex.protocol
 
 import com.cy.codex.state.ConversationItem
+import com.cy.codex.state.PlanStep
+import com.cy.codex.state.ThreadGoal
 import com.cy.codex.state.ThreadSummary
+import com.cy.codex.state.TurnPlan
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+
+internal fun collaborationMode(
+    plan: Boolean,
+    model: String,
+    effort: String?,
+): JsonObject =
+    buildJsonObject {
+        put("mode", if (plan) "plan" else "default")
+        put(
+            "settings",
+            buildJsonObject {
+                put("model", model)
+                put("reasoning_effort", effort)
+                put("developer_instructions", JsonNull)
+            },
+        )
+    }
 
 internal fun JsonObject.string(key: String): String = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 
@@ -16,6 +38,34 @@ internal fun JsonObject.obj(key: String): JsonObject = get(key) as? JsonObject ?
 internal fun JsonObject.array(key: String): List<JsonElement> = (get(key) as? JsonArray).orEmpty()
 
 internal fun JsonObject.optional(key: String): String? = string(key).takeIf { it.isNotEmpty() }
+
+internal fun JsonObject.turnPlan(): TurnPlan? {
+    val steps = array("plan").filterIsInstance<JsonObject>().map { PlanStep(it.string("step"), it.string("status")) }
+    return if (steps.isEmpty()) null else TurnPlan(string("turnId"), optional("explanation"), steps)
+}
+
+internal fun JsonObject.proposedPlan(turnId: String): TurnPlan? =
+    if (string("type") == "plan") optional("text")?.let { TurnPlan(turnId, null, emptyList(), it) } else null
+
+internal fun latestHistoryPlan(turns: List<JsonObject>, cached: TurnPlan?, older: Boolean): TurnPlan? {
+    if (older && cached != null && turns.none { it.string("id") == cached.turnId }) return cached
+    for (turn in turns.asReversed()) {
+        val id = turn.string("id")
+        val proposal = turn.array("items").asReversed().filterIsInstance<JsonObject>().firstNotNullOfOrNull { it.proposedPlan(id) }
+        if (proposal != null) return proposal
+        if (id == cached?.turnId) return cached
+    }
+    return cached
+}
+
+internal fun JsonObject.threadGoal(): ThreadGoal =
+    ThreadGoal(
+        objective = string("objective"),
+        status = string("status"),
+        tokensUsed = string("tokensUsed").toLongOrNull() ?: 0,
+        tokenBudget = string("tokenBudget").toLongOrNull(),
+        timeUsedSeconds = string("timeUsedSeconds").toLongOrNull() ?: 0,
+    )
 
 internal fun JsonElement.display(): String =
     when (this) {
@@ -40,6 +90,7 @@ internal fun threadSummary(thread: JsonObject): ThreadSummary =
         parentThreadId = thread.optional("parentThreadId") ?: thread.obj("source").obj("subAgent").obj("thread_spawn").optional("parent_thread_id"),
         agentName = thread.optional("agentNickname") ?: thread.optional("agentRole"),
         updatedAt = thread.string("updatedAt").toLongOrNull() ?: 0,
+        gitBranch = thread.obj("gitInfo").optional("branch"),
     )
 
 internal fun conversationItem(

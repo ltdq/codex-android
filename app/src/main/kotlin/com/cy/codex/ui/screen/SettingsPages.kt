@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,7 +45,6 @@ import com.cy.codex.state.SshAccountDetails
 import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.styles.shellSurfaceTones
-import com.cy.codex.ui.styles.shellWindowInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -67,9 +67,12 @@ internal enum class SettingsSection(
 }
 
 @Composable
-internal fun SystemSettingsScreen(modifier: Modifier) {
+internal fun SystemSettingsScreen(
+    modifier: Modifier,
+    pageInsets: WindowInsets,
+) {
     val context = LocalContext.current
-    SettingsPage(SettingsSection.System, modifier) {
+    SettingsPage(SettingsSection.System, modifier, pageInsets) {
         item {
             SettingsCard {
                 ArrowPreference(
@@ -101,6 +104,7 @@ internal fun RemoteConnectionsScreen(
     state: ClientState,
     actions: ClientActions,
     modifier: Modifier,
+    pageInsets: WindowInsets,
     onEdit: (String?) -> Unit,
     backdrop: Backdrop?,
     onAddAccount: () -> Unit,
@@ -126,7 +130,7 @@ internal fun RemoteConnectionsScreen(
             }
         }
     }
-    SettingsPage(SettingsSection.Connections, modifier) {
+    SettingsPage(SettingsSection.Connections, modifier, pageInsets) {
         if (state.servers.isEmpty()) {
             item {
                 Text(
@@ -216,7 +220,7 @@ private fun ServerCard(
     actions: ClientActions,
     onEdit: () -> Unit,
 ) {
-    val status = if (server.id == state.activeServerId) state.connection else ConnectionStatus.DISCONNECTED
+    val status = state.connectionFor(server.id)
     SettingsCard {
         ArrowPreference(
             title = server.name,
@@ -235,18 +239,11 @@ private fun ServerCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                stringResource(
-                    when (status) {
-                        ConnectionStatus.DISCONNECTED -> R.string.connection_disconnected
-                        ConnectionStatus.CONNECTING -> R.string.connection_connecting
-                        ConnectionStatus.VERIFYING_HOST -> R.string.connection_verifying
-                        ConnectionStatus.CONNECTED -> R.string.connection_connected
-                    },
-                ),
+                stringResource(status.labelResource()),
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            if (status == ConnectionStatus.CONNECTED) {
+            if (status == ConnectionStatus.CONNECTED && server.id == state.activeServerId) {
                 if (state.serverVersion.isNotBlank()) {
                     Text(stringResource(R.string.connection_version, state.serverVersion), style = MiuixTheme.textStyles.body2)
                 }
@@ -256,15 +253,15 @@ private fun ServerCard(
             }
             when (status) {
                 ConnectionStatus.CONNECTING, ConnectionStatus.VERIFYING_HOST -> {
-                    TextButton(text = stringResource(R.string.connection_cancel), onClick = actions::disconnect)
+                    TextButton(text = stringResource(R.string.connection_cancel), onClick = { actions.disconnectServer(server.id) })
                 }
 
                 ConnectionStatus.CONNECTED -> {
-                    TextButton(text = stringResource(R.string.connection_disconnect), onClick = actions::disconnect)
+                    TextButton(text = stringResource(R.string.connection_disconnect), onClick = { actions.disconnectServer(server.id) })
                 }
 
                 ConnectionStatus.DISCONNECTED -> {
-                    Button(onClick = { actions.connectServer(server.id) }, enabled = !state.busy) {
+                    Button(onClick = { actions.connectServer(server.id) }, enabled = !state.busy || state.restoring) {
                         Text(stringResource(R.string.connection_connect))
                     }
                 }
@@ -277,9 +274,10 @@ private fun ServerCard(
 private fun SettingsPage(
     section: SettingsSection,
     modifier: Modifier,
+    pageInsets: WindowInsets,
     content: LazyListScope.() -> Unit,
 ) {
-    val safe = shellWindowInsets.asPaddingValues()
+    val safe = pageInsets.asPaddingValues()
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 768.dp).fillMaxSize(),

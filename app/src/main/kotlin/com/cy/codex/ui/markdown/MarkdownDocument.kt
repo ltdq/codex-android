@@ -4,9 +4,11 @@ import androidx.compose.runtime.Immutable
 
 @Immutable
 internal data class MarkdownDocument(
-    val pages: List<List<MarkdownBlock>>,
+    val blocks: List<MarkdownBlock>,
     val literalFallback: Boolean = false,
 )
+
+internal fun plainTextDocument(source: String): MarkdownDocument = MarkdownDocument(listOf(MarkdownBlock.Paragraph(listOf(MarkdownRun(source)))))
 
 @Immutable
 internal sealed interface MarkdownBlock {
@@ -22,7 +24,6 @@ internal sealed interface MarkdownBlock {
     data class Code(
         val text: String,
         val language: String,
-        val fullText: String = text,
     ) : MarkdownBlock
 
     data class Quote(
@@ -49,7 +50,7 @@ internal data class MarkdownListItem(
 
 @Immutable
 internal data class MarkdownCell(
-    val pages: List<List<MarkdownRun>>,
+    val runs: List<MarkdownRun>,
     val textLength: Int,
     val alignment: CellAlignment,
     val header: Boolean,

@@ -15,15 +15,14 @@ import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Copy
-import top.yukonga.miuix.kmp.icon.symbol.ExpandList
-import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Send
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 
-internal enum class ClientGlyph { PLUS, REFRESH, SEND, STOP, CLOSE, DOWN, BACK, COPY, MORE, AGENTS }
+internal enum class ClientGlyph { PLUS, REFRESH, SEND, STOP, CLOSE, DOWN, BACK, COPY, AGENT_LIST }
 
 @Composable
 internal fun ClientIcon(
@@ -39,8 +38,7 @@ internal fun ClientIcon(
             ClientGlyph.SEND -> MiuixIcons.Symbol.Send
             ClientGlyph.BACK -> MiuixIcons.Symbol.Back
             ClientGlyph.COPY -> MiuixIcons.Symbol.Copy
-            ClientGlyph.MORE -> MiuixIcons.Symbol.More
-            ClientGlyph.AGENTS -> MiuixIcons.Symbol.ExpandList
+            ClientGlyph.AGENT_LIST -> MiuixIcons.Symbol.ListView
             ClientGlyph.DOWN, ClientGlyph.STOP -> null
         }
     if (symbol != null) {

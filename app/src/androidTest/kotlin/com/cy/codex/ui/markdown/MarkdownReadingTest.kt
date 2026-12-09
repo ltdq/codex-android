@@ -8,10 +8,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import com.cy.codex.R
 import com.cy.codex.ui.ForegroundComposeHost
 import com.cy.codex.ui.theme.CodexTheme
 import org.junit.Rule
@@ -27,43 +27,31 @@ class MarkdownReadingTest {
     val host = ForegroundComposeHost()
 
     @Test
-    fun browsingAnEarlierPageWhileStreamingKeepsThePageUntilFollowingResumes() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val paragraph = "界".repeat(2800)
-        val first = List(8) { "段落 $it $paragraph" }.joinToString("\n\n")
-        val appended = first + "\n\n" + first
-        val firstCount = MarkdownParser.parse(first).pages.size
-        val finalCount = MarkdownParser.parse(appended).pages.size
-        var message by mutableStateOf(first)
-        var following by mutableStateOf(true)
+    fun longReplyAndStreamingAppendShareOneScroll() {
+        val first = "Start"
+        val last = "End of original reply"
+        val appended = "Streamed addition"
+        var message by mutableStateOf(
+            (listOf(first) + List(80) { "Paragraph $it " + "sample ".repeat(40) } + last).joinToString("\n\n"),
+        )
         host.setContent {
             CodexTheme(dynamicColor = false) {
-                CodexMarkdown(
-                    message,
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    followTail = following,
-                    onBrowsePage = { following = false },
-                )
+                CodexMarkdown(message, modifier = Modifier.verticalScroll(rememberScrollState()))
             }
         }
 
-        fun awaitPage(
-            current: Int,
-            total: Int,
-        ) {
-            val label = context.getString(R.string.markdown_page, current, total)
+        fun awaitText(text: String) {
             compose.waitUntil(timeoutMillis = 10_000) {
-                compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
             }
         }
-        awaitPage(firstCount, firstCount)
-        compose.onAllNodesWithText(context.getString(R.string.markdown_previous_page))[0].performClick()
-        awaitPage(firstCount - 1, firstCount)
-        compose.runOnIdle { message = appended }
-        awaitPage(firstCount - 1, finalCount)
-        compose.runOnIdle { following = true }
-        awaitPage(finalCount, finalCount)
-        compose.runOnIdle { following = false }
-        awaitPage(finalCount, finalCount)
+
+        awaitText(last)
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNodeWithText(last).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { message += "\n\n$appended" }
+        awaitText(appended)
+        compose.onNodeWithText(appended).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(first).performScrollTo().assertIsDisplayed()
     }
 }

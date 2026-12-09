@@ -24,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -64,6 +65,7 @@ private const val HOVER_EXIT_DELAY_MILLIS = 240L
 @Stable
 internal class NavigationIconAnchor(
     val key: Any,
+    val hovered: State<Boolean>,
 ) {
     var tile by mutableStateOf(Rect.Zero)
     var icon by mutableStateOf(Rect.Zero)
@@ -80,7 +82,7 @@ internal class NavigationSecondaryMenuState {
     var openedByHover by mutableStateOf(false)
         private set
     var menuBounds by mutableStateOf(Rect.Zero)
-    val triggerHoverSource = MutableInteractionSource()
+    var childMenuOpen by mutableStateOf(false)
     val menuHoverSource = MutableInteractionSource()
 
     fun show(
@@ -97,13 +99,27 @@ internal class NavigationSecondaryMenuState {
     }
 }
 
+internal val LocalNavigationPreview = staticCompositionLocalOf<NavigationSecondaryMenuState?> { null }
+
+@Composable
+internal fun HoldNavigationPreview(active: Boolean) {
+    val preview = LocalNavigationPreview.current ?: return
+    if (active) {
+        DisposableEffect(preview) {
+            preview.childMenuOpen = true
+            onDispose { preview.childMenuOpen = false }
+        }
+    }
+}
+
 @Composable
 internal fun rememberNavigationSecondaryMenuState(previewEnabled: Boolean): NavigationSecondaryMenuState {
     val state = remember { NavigationSecondaryMenuState() }
-    val triggerHovered by state.triggerHoverSource.collectIsHoveredAsState()
+    val triggerHovered = state.anchor?.hovered?.value == true
     val menuHovered by state.menuHoverSource.collectIsHoveredAsState()
-    LaunchedEffect(state.visible.targetState, state.openedByHover, triggerHovered, menuHovered) {
-        if (state.visible.targetState && state.openedByHover && !triggerHovered && !menuHovered) {
+    val pointerLeft = state.visible.targetState && state.openedByHover && !triggerHovered && !menuHovered && !state.childMenuOpen
+    LaunchedEffect(pointerLeft) {
+        if (pointerLeft) {
             delay(HOVER_EXIT_DELAY_MILLIS)
             state.dismiss()
         }
@@ -111,7 +127,7 @@ internal fun rememberNavigationSecondaryMenuState(previewEnabled: Boolean): Navi
     LaunchedEffect(previewEnabled) {
         if (!previewEnabled) state.dismiss()
     }
-    BackHandler(enabled = state.visible.targetState) { state.dismiss() }
+    BackHandler(enabled = state.visible.targetState && !state.childMenuOpen) { state.dismiss() }
     return state
 }
 
@@ -130,7 +146,8 @@ internal fun Modifier.navigationOutsidePress(
                 val point = origin + event.changes.first().position
                 labels.longPressed?.let { if (!it.tile.contains(point)) labels.longPressed = null }
                 if (event.type == PointerEventType.Press) {
-                    if (preview.visible.targetState && !preview.menuBounds.contains(point) && !headerBounds().contains(point) &&
+                    if (preview.visible.targetState && !preview.childMenuOpen && !preview.menuBounds.contains(point) &&
+                        !headerBounds().contains(point) &&
                         preview.anchor?.tile?.contains(point) != true
                     ) {
                         preview.dismiss()
@@ -147,31 +164,25 @@ internal fun NavigationSecondaryMenuOptionTrigger(
     itemKey: Any,
     enabled: Boolean,
     onActivate: () -> Unit,
-    tapOnly: Boolean,
+    toggleOnTap: Boolean,
     content: @Composable (onClick: () -> Unit) -> Unit,
 ) {
-    val anchor = remember(itemKey) { NavigationIconAnchor(itemKey) }
-    var lastMousePress by remember { mutableStateOf(false) }
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered = hoverSource.collectIsHoveredAsState()
+    val anchor = remember(itemKey) { NavigationIconAnchor(itemKey, hovered) }
+    val showOnHover = enabled && hovered.value && !state.childMenuOpen
+    LaunchedEffect(showOnHover) {
+        if (showOnHover) state.show(anchor, hover = true)
+    }
     val triggerModifier =
         Modifier
             .onGloballyPositioned { anchor.tile = it.boundsInWindow() }
-            .hoverable(state.triggerHoverSource, enabled = enabled && !tapOnly)
-            .pointerInput(state, enabled, tapOnly) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val mouse = event.changes.first().type == PointerType.Mouse
-                        if (event.type == PointerEventType.Press) lastMousePress = mouse
-                        if (enabled && !tapOnly && mouse && event.type == PointerEventType.Enter) state.show(anchor, hover = true)
-                        if (mouse && event.type == PointerEventType.Exit) lastMousePress = false
-                    }
-                }
-            }
+            .hoverable(hoverSource)
     val showPreview = {
-        if (tapOnly && state.visible.targetState && state.anchor === anchor) {
+        if (toggleOnTap && !hovered.value && state.visible.targetState && state.anchor === anchor) {
             state.dismiss()
         } else {
-            state.show(anchor, hover = !tapOnly && lastMousePress)
+            state.show(anchor, hover = hovered.value)
         }
     }
     CompositionLocalProvider(LocalNavigationIconAnchor provides anchor) {
@@ -317,7 +328,7 @@ internal fun NavigationHoverLabels(
                             style =
                                 GlassCardDefaults
                                     .style(backdrop = backdrop, containerColor = MiuixTheme.colorScheme.surfaceContainerHigh),
-                            cornerRadius = 14.dp,
+                            cornerRadius = CardCornerRadius,
                         ) {
                             Text(
                                 text = label.text,

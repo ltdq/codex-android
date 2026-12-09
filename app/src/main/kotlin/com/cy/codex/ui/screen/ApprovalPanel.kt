@@ -28,6 +28,7 @@ import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.PendingApproval
 import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.focusedImePadding
+import com.cy.codex.ui.styles.CardCornerRadius
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -105,7 +106,7 @@ internal fun ApprovalPanel(
         approval.questions.forEach { question ->
             Text(question.question)
             if (question.options.isNotEmpty()) {
-                GlassCard(Modifier.fillMaxWidth()) {
+                GlassCard(Modifier.fillMaxWidth(), cornerRadius = CardCornerRadius) {
                     question.options.forEach { option ->
                         RadioButtonPreference(
                             title = option.label,

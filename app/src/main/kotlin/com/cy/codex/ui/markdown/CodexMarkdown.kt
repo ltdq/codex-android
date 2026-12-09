@@ -12,24 +12,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -58,18 +51,15 @@ import com.cy.codex.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 internal enum class TranscriptFormat { Markdown, PlainText, Diff }
@@ -78,16 +68,14 @@ internal enum class TranscriptFormat { Markdown, PlainText, Diff }
 internal fun CodexMarkdown(
     text: String,
     modifier: Modifier = Modifier,
-    followTail: Boolean = false,
     format: TranscriptFormat = TranscriptFormat.Markdown,
     onOpenLink: ((String) -> Unit)? = null,
-    onBrowsePage: () -> Unit = {},
 ) {
     val latestText = rememberUpdatedState(text)
     val document by produceState(MarkdownDocument(emptyList()), format) {
         var parsed: String? = null
         snapshotFlow { latestText.value }.conflate().collect {
-            if (value.pages.isNotEmpty()) {
+            if (value.blocks.isNotEmpty()) {
                 delay((40 + latestText.value.length / 1000).coerceAtMost(600).milliseconds)
             }
             val source = latestText.value
@@ -127,121 +115,18 @@ internal fun CodexMarkdown(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
-        MarkdownPages(document.pages, followTail, onBrowsePage) { page ->
-            SelectionContainer {
-                if (format != TranscriptFormat.Markdown) {
-                    Column {
-                        page.filterIsInstance<MarkdownBlock.Paragraph>().forEach {
-                            CodeText(
-                                text = it.runs.joinToString("") { run -> run.text },
-                                diff = format == TranscriptFormat.Diff,
-                            )
-                        }
-                    }
-                } else {
-                    MarkdownBlocks(page, openLink)
+        SelectionContainer {
+            if (format == TranscriptFormat.Markdown) {
+                MarkdownBlocks(document.blocks, openLink)
+            } else {
+                document.blocks.filterIsInstance<MarkdownBlock.Paragraph>().forEach {
+                    CodeText(text = it.runs.joinToString("") { run -> run.text }, diff = format == TranscriptFormat.Diff)
                 }
             }
         }
     }
     linkTarget?.let { target ->
         LinkDialog(target) { linkTarget = null }
-    }
-}
-
-@Composable
-private fun <T> MarkdownPages(
-    pages: List<T>,
-    followTail: Boolean = false,
-    onBrowsePage: () -> Unit = {},
-    content: @Composable (T) -> Unit,
-) {
-    if (pages.isEmpty()) return
-    var selection by rememberSaveable { mutableIntStateOf(0) }
-    val last = pages.lastIndex
-    val index = if (followTail) last else selection.coerceAtMost(last)
-    SideEffect { if (index != selection) selection = index }
-    if (last == 0) {
-        content(pages[0])
-        return
-    }
-    val top = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val select: (Int) -> Unit = { next ->
-        onBrowsePage()
-        selection = next
-        scope.launch {
-            withFrameNanos { }
-            top.bringIntoView()
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PageControls(index, last, select, Modifier.bringIntoViewRequester(top))
-        key(index) { content(pages[index]) }
-        PageControls(index, last, select)
-    }
-}
-
-@Composable
-private fun PageControls(
-    index: Int,
-    last: Int,
-    select: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(
-            text = stringResource(R.string.markdown_previous_page),
-            onClick = { select(index - 1) },
-            enabled = index > 0,
-            insideMargin = PaddingValues(8.dp),
-            textStyle = MiuixTheme.textStyles.footnote1,
-        )
-        var jump by rememberSaveable { mutableStateOf(false) }
-        val label = stringResource(R.string.markdown_page, index + 1, last + 1)
-        if (last > 3) {
-            TextButton(
-                text = label,
-                onClick = { jump = true },
-                insideMargin = PaddingValues(8.dp),
-                textStyle = MiuixTheme.textStyles.footnote1,
-            )
-        } else {
-            Text(label, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        }
-        if (jump) {
-            var target by rememberSaveable { mutableIntStateOf(index) }
-            WindowDialog(show = true, onDismissRequest = { jump = false }, title = stringResource(R.string.markdown_jump_page)) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.markdown_page, target.coerceAtMost(last) + 1, last + 1))
-                    Slider(
-                        value = target.coerceAtMost(last).toFloat(),
-                        onValueChange = { target = it.roundToInt() },
-                        valueRange = 0f..last.toFloat(),
-                    )
-                    TextButton(
-                        text = stringResource(R.string.markdown_jump_page),
-                        onClick = {
-                            jump = false
-                            select(target.coerceAtMost(last))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
-            }
-        }
-        TextButton(
-            text = stringResource(R.string.markdown_next_page),
-            onClick = { select(index + 1) },
-            enabled = index < last,
-            insideMargin = PaddingValues(8.dp),
-            textStyle = MiuixTheme.textStyles.footnote1,
-        )
     }
 }
 
@@ -403,8 +288,8 @@ private fun CodeBlock(block: MarkdownBlock.Code) {
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            if (shouldExportText(block.fullText)) {
-                ExportTextButton(block.fullText, "code.txt")
+            if (shouldExportText(block.text)) {
+                ExportTextButton(block.text, "code.txt")
             } else {
                 TextButton(
                     text =
@@ -412,7 +297,7 @@ private fun CodeBlock(block: MarkdownBlock.Code) {
                             if (copied) R.string.markdown_copied else R.string.markdown_copy,
                         ),
                     onClick = {
-                        clipboard.setText(AnnotatedString(block.fullText))
+                        clipboard.setText(AnnotatedString(block.text))
                         copied = true
                     },
                     colors =
@@ -496,8 +381,13 @@ private fun MarkdownTable(
                 contentColor = MiuixTheme.colorScheme.onSurfaceContainerHighest,
             ),
     ) {
+        val divider = MiuixTheme.colorScheme.dividerLine
         block.rows.forEachIndexed { index, cells ->
-            Row {
+            Row(
+                Modifier.drawBehind {
+                    if (index < block.rows.lastIndex) drawLine(divider, Offset(0f, size.height - .5f), Offset(size.width, size.height - .5f))
+                },
+            ) {
                 cells.forEachIndexed { column, cell ->
                     Box(
                         Modifier
@@ -510,8 +400,8 @@ private fun MarkdownTable(
                                 },
                             ).padding(10.dp),
                     ) {
-                        CellText(
-                            pages = cell.pages,
+                        InlineText(
+                            runs = cell.runs,
                             onLink = onLink,
                             modifier = Modifier.fillMaxWidth(),
                             style =
@@ -530,23 +420,8 @@ private fun MarkdownTable(
                     }
                 }
             }
-            if (index != block.rows.lastIndex) {
-                val tableWidth = widths.sumOf { it.value.toDouble() }.toFloat().dp
-                HorizontalDivider(Modifier.width(tableWidth))
-            }
         }
     }
-}
-
-@Composable
-private fun CellText(
-    pages: List<List<MarkdownRun>>,
-    onLink: (String) -> Unit,
-    modifier: Modifier,
-    style: TextStyle,
-    align: TextAlign,
-) {
-    MarkdownPages(pages) { InlineText(it, onLink, modifier, style, align) }
 }
 
 @Suppress("DEPRECATION")

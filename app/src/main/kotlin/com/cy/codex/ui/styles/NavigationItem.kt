@@ -12,9 +12,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
@@ -127,11 +138,39 @@ internal fun NavigationMenuItem(
     summary: String? = null,
     enabled: Boolean = true,
     icon: (@Composable () -> Unit)? = null,
+    onContextMenu: (() -> Unit)? = null,
 ) {
     val indicator = if (selected) GlassNavigationBarDefaults.indicatorColor() else Color.Transparent
+    val openMenu by rememberUpdatedState(onContextMenu)
+    val gestures =
+        if (onContextMenu != null) {
+            Modifier
+                .onPreviewKeyEvent { event ->
+                    if (enabled && (event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed))) {
+                        if (event.type == KeyEventType.KeyUp) onContextMenu()
+                        true
+                    } else {
+                        false
+                    }
+                }.pointerInput(enabled) {
+                    if (enabled) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                    event.changes.forEach { it.consume() }
+                                    openMenu?.invoke()
+                                }
+                            }
+                        }
+                    }
+                }.combinedClickable(enabled = enabled, role = Role.Tab, onClick = onClick, onLongClick = onContextMenu)
+        } else {
+            Modifier
+        }
     BasicComponent(
         modifier =
-            modifier.squircleSurface(indicator, 12.dp).semantics {
+            modifier.squircleSurface(indicator, 12.dp).then(gestures).semantics {
                 this.selected = selected
                 if (!enabled) disabled()
             },
@@ -139,7 +178,7 @@ internal fun NavigationMenuItem(
         startAction = icon,
         role = Role.Tab,
         enabled = enabled,
-        onClick = onClick,
+        onClick = if (onContextMenu == null) onClick else null,
     ) {
         Text(
             title,

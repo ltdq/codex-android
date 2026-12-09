@@ -7,6 +7,7 @@ import com.cy.codex.protocol.array
 import com.cy.codex.protocol.obj
 import com.cy.codex.protocol.optional
 import com.cy.codex.protocol.string
+import com.cy.codex.protocol.threadGoal
 import com.cy.codex.remote.SshCredentials
 import com.cy.codex.remote.SshProfile
 import kotlinx.serialization.json.Json
@@ -77,6 +78,7 @@ internal class ConnectionStore(
                     parentThreadId = row.optional("parentThreadId"),
                     agentName = row.optional("agentName"),
                     updatedAt = row.string("updatedAt").toLongOrNull() ?: 0,
+                    gitBranch = row.optional("gitBranch"),
                 )
             }
         val server = servers.find { it.id == catalog.string("activeServer") }
@@ -89,11 +91,30 @@ internal class ConnectionStore(
             threads = threads,
             activeServerId = server?.id,
             selectedProjectId = project?.id,
-            selectedThreadId = thread,
             cwd = project?.cwd.orEmpty(),
             profile = server?.profile ?: SshProfile(host = "", username = ""),
-            draft = draft(server?.id, thread),
+        ).let { restoreThread(it, thread) }
+    }
+
+    fun restoreThread(state: ClientState, threadId: String?): ClientState {
+        val server = state.activeServerId
+        if (threadId == null) return state.copy(selectedThreadId = null, draft = "", planMode = null, plan = null, goal = null)
+        val key = "$server/$threadId"
+        return state.copy(
+            selectedThreadId = threadId,
+            planMode = null,
+            draft = draft(server, threadId),
+            plan = preferences.getString("plan/$key", null)?.let { Json.decodeFromString<TurnPlan>(it) },
+            goal = preferences.getString("goal/$key", null)?.let { (Json.parseToJsonElement(it) as JsonObject).threadGoal() },
         )
+    }
+
+    fun savePlan(server: String, thread: String, plan: TurnPlan?) {
+        preferences.edit { putString("plan/$server/$thread", plan?.let { Json.encodeToString(it) }) }
+    }
+
+    fun saveGoal(server: String, thread: String, goal: JsonObject?) {
+        preferences.edit { putString("goal/$server/$thread", goal?.toString()) }
     }
 
     fun saveCatalog(state: ClientState) {
@@ -161,6 +182,7 @@ internal class ConnectionStore(
                                 thread.parentThreadId?.let { put("parentThreadId", it) }
                                 thread.agentName?.let { put("agentName", it) }
                                 put("updatedAt", thread.updatedAt)
+                                thread.gitBranch?.let { put("gitBranch", it) }
                             }
                         },
                     ),
@@ -269,10 +291,10 @@ internal class ConnectionStore(
         credentialsFile(id).delete()
     }
 
-    fun removeDrafts(serverId: String) {
+    fun removeThreadData(serverId: String) {
         preferences.edit {
             preferences.all.keys
-                .filter { it.startsWith("draft/$serverId/") }
+                .filter { it.startsWith("draft/$serverId/") || it.startsWith("plan/$serverId/") || it.startsWith("goal/$serverId/") }
                 .forEach(::remove)
         }
     }

@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.test.runner.AndroidJUnitRunner
-import com.cy.codex.remote.SshCredentials
 import com.cy.codex.state.AccountVault
 import com.cy.codex.state.SshAccount
 import com.cy.codex.state.SshIdentity
@@ -40,9 +39,6 @@ class FixtureApplication : CodexApplication() {
                     ?.privateKey
                     ?.fill(0)
             }
-
-            private fun SshIdentity.copyForConnection() =
-                SshIdentity(username, SshCredentials(credentials.password, credentials.privateKey?.copyOf(), credentials.passphrase))
         }
 
     override fun getSharedPreferences(

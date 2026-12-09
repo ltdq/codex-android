@@ -13,19 +13,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.cy.codex.state.ConnectionStatus
+import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.screen.ApprovalPanel
 import com.cy.codex.ui.screen.MainScreen
 import com.cy.codex.ui.theme.CodexTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Scaffold
-import com.cy.codex.ui.component.ShellDialog
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as CodexApplication
@@ -69,6 +70,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             CodexTheme(dynamicColor = false) {
                 val state by app.session.state.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) {
+                    withFrameNanos { }
+                    app.session.restoreConnections()
+                }
                 Scaffold {
                     MainScreen(state = state, actions = app.session)
                     requestTarget?.let { target ->

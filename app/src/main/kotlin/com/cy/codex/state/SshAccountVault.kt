@@ -19,7 +19,10 @@ import javax.crypto.spec.GCMParameterSpec
 internal class SshIdentity(
     val username: String,
     val credentials: SshCredentials,
-)
+) {
+    fun copyForConnection() =
+        SshIdentity(username, SshCredentials(credentials.password, credentials.privateKey?.copyOf(), credentials.passphrase))
+}
 
 internal interface AccountVault {
     suspend fun seal(

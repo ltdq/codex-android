@@ -1,5 +1,18 @@
 <resources>
-    <string name="agent_conversations">代理会话</string>
+    <string name="conversation_goal">目标</string>
+    <string name="goal_active">目标进行中</string>
+    <string name="goal_paused">目标已暂停</string>
+    <string name="goal_blocked">目标已停滞</string>
+    <string name="goal_usage_limited">目标用量受限</string>
+    <string name="goal_budget_limited">目标预算已用尽</string>
+    <string name="goal_complete">目标已完成</string>
+    <string name="goal_tokens">已用 %1$d / %2$d tokens</string>
+    <string name="progress_in_progress">进行中</string>
+    <string name="progress_pending">待处理</string>
+    <string name="progress_expanded">已展开</string>
+    <string name="progress_collapsed">已收起</string>
+    <string name="agent_switch">切换代理</string>
+    <string name="agent_refresh">刷新会话记录</string>
     <string name="agent_main">Main · 主代理</string>
     <string name="agent_return_main">返回主代理</string>
     <string name="agent_empty">子代理还没有会话记录</string>
@@ -9,9 +22,8 @@
     <string name="conversation_name">聊天名称</string>
     <string name="conversation_save_name">保存名称</string>
     <string name="conversation_project_prompt">我们应该在 %1$s 中做些什么？</string>
-    <string name="conversation_model_settings">调整模型与推理强度</string>
-    <string name="conversation_pick_model">选择模型</string>
     <string name="conversation_pick_effort">选择推理强度</string>
+    <string name="conversation_model_settings">调整模型与推理强度</string>
     <string name="effort_none">无</string>
     <string name="effort_minimal">最低</string>
     <string name="effort_low">低</string>
@@ -44,4 +56,5 @@
     <string name="approval_permissions">申请的权限：%1$s</string>
     <string name="approval_file_list_unavailable">此请求没有可显示的文件列表。</string>
     <string name="approval_command_unavailable">服务器未提供命令内容。</string>
+    <string name="conversation_plan_needs_model">请先选择模型，再切换计划模式。</string>
 </resources>

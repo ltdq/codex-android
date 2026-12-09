@@ -26,6 +26,7 @@ import com.cy.codex.state.ProjectWorkspace
 import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.component.focusedImePadding
+import com.cy.codex.ui.styles.CardCornerRadius
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassCard
@@ -94,7 +95,7 @@ internal fun ProjectSessionDialog(
                 DialogAction(stringResource(R.string.server_add), addServer, role = GlassDialogButtonRole.Primary)
             } else {
                 Text(stringResource(R.string.project_server), style = MiuixTheme.textStyles.subtitle)
-                GlassCard(Modifier.fillMaxWidth()) {
+                GlassCard(Modifier.fillMaxWidth(), cornerRadius = CardCornerRadius) {
                     state.servers.forEach { server ->
                         RadioButtonPreference(
                             title = server.name,
@@ -199,7 +200,7 @@ private fun ProjectPicker(
             item { Text(stringResource(R.string.workspace_no_projects_found), color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }
         }
         items(matches, key = { it.id }) { project ->
-            GlassCard(Modifier.fillMaxWidth()) {
+            GlassCard(Modifier.fillMaxWidth(), cornerRadius = CardCornerRadius) {
                 ArrowPreference(
                     title = project.name,
                     summary = stringResource(R.string.workspace_location, servers.getValue(project.serverId).name, project.cwd),

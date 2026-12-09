@@ -12,8 +12,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -22,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -32,6 +38,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.cy.codex.CodexApplication
 import com.cy.codex.R
+import com.cy.codex.remote.SshProfile
 import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
@@ -40,6 +47,10 @@ import com.cy.codex.state.InputOption
 import com.cy.codex.state.InputQuestion
 import com.cy.codex.state.ModelOption
 import com.cy.codex.state.PendingApproval
+import com.cy.codex.state.PlanStep
+import com.cy.codex.state.RemoteServer
+import com.cy.codex.state.ThreadGoal
+import com.cy.codex.state.TurnPlan
 import com.cy.codex.ui.theme.CodexTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -101,12 +112,57 @@ class ConversationTimelineTest {
         val after = bounds("conversation-entry/$anchor").top
         Log.i("TimelineTest", "history item $anchor top before=$before after=$after")
         assertEquals(before, after, 1f)
+        timeline.performScrollToIndex(0)
+        timeline.performTouchInput { swipeDown() }
+        val oldest = compose.onNodeWithTag("conversation-entry/0").fetchSemanticsNode()
+        val clearTop = maxOf(bounds("conversation-header").bottom, bounds("edge-blur-top").bottom)
+        assertEquals(clearTop + with(compose.density) { 8.dp.roundToPx() }, oldest.positionInRoot.y, 2f)
+        assertEquals(oldest.size.height.toFloat(), oldest.boundsInRoot.height, 1f)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val latest = compose.onNodeWithContentDescription(context.getString(R.string.conversation_latest))
+        val arrow = latest.fetchSemanticsNode().boundsInRoot
+        val composer = bounds("conversation-composer-area")
+        assertEquals(composer.center.x, arrow.center.x, 1f)
+        assertTrue(arrow.bottom < composer.top)
+        latest.performClick()
+        assertAtReadingEdge(32)
+        latest.assertDoesNotExist()
+    }
+
+    @Test
+    fun disconnectedConversationOffersItsServerAboveDraft() {
+        val server = RemoteServer("offline", "Studio", SshProfile(host = "localhost", username = "tester"))
+        var connection by mutableStateOf(ConnectionStatus.DISCONNECTED)
+        showContent { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun connectServer(id: String) {
+                        assertEquals(server.id, id)
+                        connection = ConnectionStatus.CONNECTING
+                    }
+                }
+            Conversation(
+                ClientState(servers = listOf(server), activeServerId = server.id, selectedThreadId = "thread", connection = connection),
+                actions,
+                onBack = {},
+            )
+        }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val reconnect = compose.onNodeWithText(context.getString(R.string.home_reconnect, server.name))
+        val card = reconnect.fetchSemanticsNode().boundsInRoot
+        val draft = compose.onNodeWithContentDescription(context.getString(R.string.conversation_draft)).fetchSemanticsNode().boundsInRoot
+        val composer = bounds("conversation-composer-area")
+        assertEquals(composer.center.x, card.center.x, 1f)
+        assertTrue(card.top >= composer.top && card.bottom < draft.top)
+        reconnect.performClick()
+        reconnect.assertDoesNotExist()
     }
 
     @Test
     fun shortWindowKeepsDraftAndSendBelowTimeline() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         var sent = false
+        var selectedEffort: String? = null
         showContent { delegate ->
             val state =
                 ClientState(
@@ -114,10 +170,16 @@ class ConversationTimelineTest {
                     selectedThreadId = "thread",
                     activeServerId = "server",
                     draft = "hello",
+                    planMode = true,
+                    models = listOf(ModelOption("fixture", "Fixture", listOf("high"), "high", true)),
                     items = listOf(entry(0)),
                 )
             val actions =
                 object : ClientActions by delegate {
+                    override fun selectEffort(effort: String) {
+                        selectedEffort = effort
+                    }
+
                     override fun sendDraft(
                         serverId: String,
                         threadId: String,
@@ -130,20 +192,74 @@ class ConversationTimelineTest {
             }
         }
         assertAtReadingEdge(0)
+        assertNoComposerModeSwitch()
+        compose.onNode(hasSetTextAction()).assert(hasText("hello"))
+        compose.onNodeWithContentDescription(context.getString(R.string.conversation_model_settings)).performClick()
+        menuItem("model-menu", "Fixture").performClick()
+        menuItem("effort-menu", context.getString(R.string.effort_high)).performClick()
         compose.onNodeWithContentDescription(context.getString(R.string.conversation_send)).performClick()
-        compose.runOnIdle { assertTrue(sent) }
+        compose.runOnIdle {
+            assertEquals("high", selectedEffort)
+            assertTrue(sent)
+        }
+    }
+
+    @Test
+    fun veryShortWindowLimitsEachFadeToHalfItsHeight() {
+        showContent { actions ->
+            Box(Modifier.height(80.dp)) {
+                Conversation(ClientState(selectedThreadId = "thread"), actions, onBack = {})
+            }
+        }
+        val viewport = bounds("conversation-timeline")
+        val header = bounds("conversation-header")
+        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.toPx() }
+        assertTrue(header.bottom - viewport.top + overhang > viewport.height / 2f)
+        assertEquals(viewport.center.y, bounds("edge-blur-top").bottom, 1f)
+        assertEquals(viewport.center.y, bounds("edge-blur-bottom").top, 1f)
+    }
+
+    @Test
+    fun progressAboveDraftFollowsTheConversationAndCanExpand() {
+        val goal = ThreadGoal("Ship the patch", "paused", 20, 100, 70)
+        val plan =
+            TurnPlan("turn", "Verify on device", listOf(PlanStep("Read the layout", "completed"), PlanStep("Run checks", "inProgress")))
+        var state by mutableStateOf(ClientState(activeServerId = "host", selectedThreadId = "first", plan = plan))
+        showContent { Conversation(state, it, onBack = {}) }
+        val goalRow = compose.onNodeWithTag("composer-goal")
+        val planRow = compose.onNodeWithTag("composer-plan")
+        goalRow.assertDoesNotExist()
+        planRow.performClick()
+        compose.onNodeWithText("Read the layout").assertExists()
+        compose.runOnIdle { state = state.copy(goal = goal) }
+        goalRow.performClick()
+        compose.onNodeWithText("Read the layout").assertDoesNotExist()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithText(context.getString(R.string.goal_tokens, 20L, 100L)).assertExists()
+        val draft = compose.onNodeWithContentDescription(context.getString(R.string.conversation_draft))
+        assertTrue(planRow.fetchSemanticsNode().boundsInRoot.bottom <= draft.fetchSemanticsNode().boundsInRoot.top)
+        compose.runOnIdle { state = state.copy(selectedThreadId = "second", plan = null) }
+        planRow.assertDoesNotExist()
+        goalRow.assertExists()
+        compose.onNodeWithText(context.getString(R.string.goal_tokens, 20L, 100L)).assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(goal = null) }
+        goalRow.assertDoesNotExist()
     }
 
     @Test
     fun composerUsesSelectedModelsReasoningLevels() {
         val first = ModelOption("first", "First", listOf("low"), "low", true)
         val second = ModelOption("second", "Second", listOf("high", "max"), "high")
+        val fixed = ModelOption("fixed", "Fixed")
         var state by mutableStateOf(
             ClientState(
                 activeServerId = "server",
                 selectedThreadId = "thread",
                 connection = ConnectionStatus.CONNECTED,
-                models = listOf(first, second),
+                models = listOf(first, second, fixed),
+                planMode = true,
+                selectedModel = first.id,
+                selectedEffort = "low",
             ),
         )
         showContent { delegate ->
@@ -160,16 +276,51 @@ class ConversationTimelineTest {
             Conversation(state, actions, onBack = {})
         }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        compose.onNodeWithText(first.label).performClick()
-        compose.onNodeWithText(context.getString(R.string.conversation_model, first.label)).performClick()
-        compose.onNodeWithText(second.label).performClick()
+        val low = context.getString(R.string.effort_low)
+        val high = context.getString(R.string.effort_high)
         val max = context.getString(R.string.effort_max)
-        compose.onNode(hasClickAction() and hasText(max)).performClick()
+        assertNoComposerModeSwitch()
+        compose.onNodeWithText(first.label).performClick()
+        menuItem("model-menu", first.label).assert(hasText(low))
+        menuItem("model-menu", max).assertDoesNotExist()
+        menuItem("model-menu", second.label).performClick()
+        menuItem("effort-menu", low).assertDoesNotExist()
+        menuItem("effort-menu", high).assertExists()
+        menuItem("effort-menu", max).assertExists()
+        menuItem("effort-menu", context.getString(R.string.conversation_pick_effort)).performClick()
+        compose.runOnIdle {
+            assertEquals(first.id, state.selectedModel)
+            assertEquals("low", state.selectedEffort)
+        }
+        menuItem("model-menu", first.label).performClick()
+        menuItem("effort-menu", low).assertExists()
+        menuItem("effort-menu", max).assertDoesNotExist()
+        menuItem("effort-menu", context.getString(R.string.conversation_pick_effort)).performClick()
+        menuItem("model-menu", second.label).performClick()
+        menuItem("effort-menu", max).performClick()
         compose.runOnIdle {
             assertEquals(second.id, state.selectedModel)
             assertEquals("max", state.selectedEffort)
         }
+        compose.onNodeWithTag("effort-menu").assertDoesNotExist()
+        compose.onNodeWithText(second.label).performClick()
+        menuItem("model-menu", fixed.label).performClick()
+        compose.onNodeWithTag("effort-menu").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(fixed.id, state.selectedModel)
+            assertEquals(null, state.selectedEffort)
+        }
     }
+
+    private fun assertNoComposerModeSwitch() {
+        val composer = hasAnyAncestor(hasTestTag("conversation-composer-area"))
+        compose.onNode(composer and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).assertDoesNotExist()
+    }
+
+    private fun menuItem(
+        menuTag: String,
+        label: String,
+    ) = compose.onNode(hasAnyAncestor(hasTestTag(menuTag)) and hasText(label))
 
     @Test
     fun questionWithOtherOptionSubmitsTypedAnswer() {
@@ -271,15 +422,26 @@ class ConversationTimelineTest {
         val header = bounds("conversation-header")
         val topBlur = bounds("edge-blur-top")
         val bottomBlur = bounds("edge-blur-bottom")
+        val leftBlur = bounds("edge-blur-left")
+        val rightBlur = bounds("edge-blur-right")
+        val sideWidth = minOf(with(compose.density) { 16.dp.toPx() }, viewport.width / 8)
+        assertEquals(viewport.left, leftBlur.left, 1f)
+        assertEquals(viewport.right, rightBlur.right, 1f)
+        for (side in listOf(leftBlur, rightBlur)) {
+            assertEquals(sideWidth, side.width, 1f)
+            assertEquals(viewport.top, side.top, 1f)
+            assertEquals(viewport.bottom, side.bottom, 1f)
+        }
         assertEquals(viewport.top, topBlur.top, 1f)
         assertEquals(viewport.bottom, bottomBlur.bottom, 1f)
         assertEquals(topBlur.height, bottomBlur.height, 1f)
-        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.roundToPx() }
-        assertEquals(minOf(header.bottom + overhang, viewport.center.y), topBlur.bottom, 2f)
+        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.toPx() }
+        val bandHeight = minOf(header.bottom - viewport.top + overhang, viewport.height / 2f)
+        assertEquals(bandHeight, topBlur.height, 1f)
         assertTrue(topBlur.overlaps(header) && bottomBlur.overlaps(composer))
         assertTrue(viewport.overlaps(header) && viewport.overlaps(composer))
         val gap = with(compose.density) { 8.dp.roundToPx() }
-        assertEquals(composer.top - gap, bottom, 2f)
+        assertEquals(minOf(composer.top, bottomBlur.top) - gap, bottom, 2f)
         return row.boundsInRoot
     }
 }

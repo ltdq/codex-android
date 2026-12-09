@@ -7,14 +7,26 @@ import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.NavigationRailDefaults
-import top.yukonga.miuix.kmp.material.GlassDefaults
 
 internal val shellWindowInsets: WindowInsets
     @Composable get() = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+
+private val DefaultCardMargin = 12.dp
+
+@Immutable
+internal data class ConversationLayout(
+    val start: Dp = 0.dp,
+    val end: Dp = 0.dp,
+    val readingWidth: Dp = 800.dp,
+    val bottomMargin: Dp = DefaultCardMargin,
+)
+
+internal val LocalConversationLayout = compositionLocalOf { ConversationLayout() }
 
 @Composable
 internal fun WindowInsets.availableWidth(width: Dp): Dp {
@@ -28,9 +40,9 @@ internal fun WindowInsets.availableWidth(width: Dp): Dp {
  */
 @Immutable
 data class NavigationLayout(
-    val cardMargin: Dp = 12.dp,
+    val cardMargin: Dp = DefaultCardMargin,
     val cardSpacing: Dp = 8.dp,
-    val cardCornerRadius: Dp = GlassDefaults.CornerRadius,
+    val cardCornerRadius: Dp = CardCornerRadius,
     val menuCornerRadius: Dp = cardCornerRadius,
     val railPadding: Dp = 8.dp,
     val itemSize: Dp =

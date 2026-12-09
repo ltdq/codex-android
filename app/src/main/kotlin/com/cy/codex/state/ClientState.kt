@@ -1,6 +1,7 @@
 package com.cy.codex.state
 
 import com.cy.codex.remote.SshProfile
+import kotlinx.serialization.Serializable
 
 enum class ConnectionStatus { DISCONNECTED, CONNECTING, VERIFYING_HOST, CONNECTED }
 
@@ -47,6 +48,7 @@ data class ThreadSummary(
     val parentThreadId: String? = null,
     val agentName: String? = null,
     val updatedAt: Long = 0,
+    val gitBranch: String? = null,
 )
 
 data class AgentHistoryPage(
@@ -73,6 +75,28 @@ data class ModelOption(
     val efforts: List<String> = emptyList(),
     val defaultEffort: String? = null,
     val isDefault: Boolean = false,
+)
+
+@Serializable
+data class PlanStep(
+    val step: String,
+    val status: String,
+)
+
+@Serializable
+data class TurnPlan(
+    val turnId: String,
+    val explanation: String?,
+    val steps: List<PlanStep>,
+    val markdown: String? = null,
+)
+
+data class ThreadGoal(
+    val objective: String,
+    val status: String,
+    val tokensUsed: Long,
+    val tokenBudget: Long?,
+    val timeUsedSeconds: Long,
 )
 
 data class ConversationItem(
@@ -142,6 +166,7 @@ data class ClientState(
     val models: List<ModelOption> = emptyList(),
     val selectedModel: String? = null,
     val selectedEffort: String? = null,
+    val planMode: Boolean? = null,
     val activeTurnId: String? = null,
     val executionStatus: String = "",
     val busy: Boolean = false,
@@ -149,7 +174,26 @@ data class ClientState(
     val hasMore: Boolean = false,
     val hasOlder: Boolean = false,
     val draft: String = "",
-)
+    val backgroundConnections: Map<String, ConnectionStatus> = emptyMap(),
+    val restoring: Boolean = false,
+    val plan: TurnPlan? = null,
+    val goal: ThreadGoal? = null,
+) {
+    fun connectionFor(serverId: String): ConnectionStatus =
+        if (serverId == activeServerId) connection else backgroundConnections[serverId] ?: ConnectionStatus.DISCONNECTED
+
+    fun canArchiveThread(thread: ThreadSummary): Boolean {
+        if (busy || connectionFor(thread.serverId) != ConnectionStatus.CONNECTED) return false
+        val activeServer = activeServerId == thread.serverId
+        if (activeServer &&
+            (approvals.any { it.threadId == thread.id } || (selectedThreadId == thread.id && activeTurnId != null))
+        ) {
+            return false
+        }
+        val status = if (activeServer) loadedThreadStatuses[thread.id] ?: thread.status else thread.status
+        return status !in setOf("active", "running", "inProgress", "waitingOnApproval", "waitingOnUserInput")
+    }
+}
 
 interface ClientActions {
     fun saveServer(
@@ -211,6 +255,8 @@ interface ClientActions {
 
     fun disconnect()
 
+    fun disconnectServer(id: String)
+
     fun forgetConnection()
 
     fun refresh()
@@ -228,7 +274,18 @@ interface ClientActions {
 
     fun renameThread(name: String)
 
+    fun renameThread(
+        serverId: String,
+        threadId: String,
+        name: String,
+    )
+
     fun archiveThread()
+
+    fun archiveThread(
+        serverId: String,
+        threadId: String,
+    )
 
     fun newThread()
 
