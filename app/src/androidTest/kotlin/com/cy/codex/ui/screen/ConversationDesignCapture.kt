@@ -17,15 +17,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.swipeDown
@@ -44,6 +47,7 @@ import com.cy.codex.state.ConversationItem
 import com.cy.codex.state.ModelOption
 import com.cy.codex.state.PlanStep
 import com.cy.codex.state.ProjectWorkspace
+import com.cy.codex.state.RemoteDirectory
 import com.cy.codex.state.RemoteServer
 import com.cy.codex.state.ThreadGoal
 import com.cy.codex.state.ThreadSummary
@@ -62,6 +66,150 @@ class ConversationDesignCapture {
     @get:Rule val compose = createEmptyComposeRule()
 
     @get:Rule val host = ForegroundComposeHost()
+
+    @Test
+    fun richConversationOnPhone() {
+        captureRichConversation(DpSize(400.dp, 820.dp), dark = true, name = "conversation-phone.png")
+    }
+
+    @Test
+    fun richConversationOnTablet() {
+        captureRichConversation(DpSize(1120.dp, 740.dp), dark = false, name = "conversation-rich.png")
+    }
+
+    private fun captureRichConversation(
+        size: DpSize,
+        dark: Boolean,
+        name: String,
+    ) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CodexApplication
+        val server = RemoteServer("studio", "Studio", SshProfile(host = "studio", username = ""))
+        val project = ProjectWorkspace("vectors", server.id, "geometry", "/work/geometry")
+        val thread = ThreadSummary("length", "计算向量长度", "", project.cwd, "idle", server.id)
+        val answer =
+            """
+            ### 用勾股定理求长度
+
+            向量 ${'$'}v = (3, 4)$ 的两个分量就是直角边的长度。
+
+            $$
+            \sqrt{3^2 + 4^2} = 5
+            $$
+
+            - 用 **hypot** 直接计算斜边长度。
+            - 返回值是 `Double`，这里得到 `5.0`。
+
+            ```kotlin
+            import kotlin.math.hypot
+
+            val length = hypot(3.0, 4.0)
+            ```
+            """.trimIndent()
+        val state =
+            ClientState(
+                servers = listOf(server),
+                projects = listOf(project),
+                threads = listOf(thread),
+                activeServerId = server.id,
+                selectedProjectId = project.id,
+                selectedThreadId = thread.id,
+                connection = ConnectionStatus.CONNECTED,
+                items =
+                    listOf(
+                        ConversationItem("question", "turn", "userMessage", "用 Kotlin 算一下向量 (3, 4) 的长度。"),
+                        ConversationItem("answer", "turn", "agentMessage", answer),
+                    ),
+            )
+        val actions =
+            object : ClientActions by app.session {
+                override fun selectProjectThread(
+                    projectId: String,
+                    threadId: String,
+                ) {
+                    assertEquals(project.id, projectId)
+                    assertEquals(thread.id, threadId)
+                }
+            }
+        host.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
+                CodexTheme(darkTheme = dark, dynamicColor = false) {
+                    Box(Modifier.fillMaxSize().testTag("design")) { Scaffold { MainScreen(state, actions) } }
+                }
+            }
+        }
+        val copy = app.getString(R.string.markdown_copy)
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText(copy).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (size.width < 600.dp) {
+            compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+
+            fun captureMotion(
+                filename: String,
+                action: () -> Unit,
+            ) {
+                compose.mainClock.autoAdvance = false
+                try {
+                    action()
+                    compose.mainClock.advanceTimeByFrame()
+                    compose.mainClock.advanceTimeBy(80)
+                    val frame = compose.onNodeWithTag("design").captureToImage().asAndroidBitmap()
+                    File(app.cacheDir, filename).outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
+            }
+            val openMenu = compose.onNodeWithContentDescription(app.getString(R.string.nav_expand_sessions))
+            captureMotion("conversation-phone-open.png") { openMenu.performClick() }
+            compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
+            val navigation = compose.onNodeWithTag("design").captureToImage().asAndroidBitmap()
+            File(app.cacheDir, "conversation-phone-menu.png").outputStream().use { navigation.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            captureMotion("conversation-phone-close.png") {
+                compose.onNodeWithTag("project-chat/${server.id}/${thread.id}").performClick()
+            }
+            compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+            openMenu.performClick()
+            compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
+            captureMotion("conversation-phone-recent.png") {
+                compose.onNodeWithTag("recent-chat/${server.id}/${thread.id}").performClick()
+            }
+            compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+            compose.onNodeWithText(thread.title).assertIsDisplayed()
+        }
+        compose.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        compose.onNodeWithContentDescription("5", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(copy).assertIsDisplayed()
+        val image = compose.onNodeWithTag("design").captureToImage().asAndroidBitmap()
+        File(app.cacheDir, name).outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun directoryBrowser() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CodexApplication
+        val server = RemoteServer("studio", "Studio", SshProfile(host = "studio", username = ""))
+        val state = ClientState(servers = listOf(server), activeServerId = server.id, connection = ConnectionStatus.CONNECTED)
+        val actions =
+            object : ClientActions by app.session {
+                override suspend fun readDirectory(
+                    serverId: String,
+                    path: String?,
+                ): RemoteDirectory =
+                    RemoteDirectory("/home/cy", listOf(".config", "Desktop", "Documents", "Downloads", "Project", "Workspace"))
+            }
+        host.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(400.dp, 820.dp))) {
+                CodexTheme(darkTheme = false, dynamicColor = false) {
+                    Box(Modifier.fillMaxSize().testTag("design")) { Scaffold { MainScreen(state, actions) } }
+                }
+            }
+        }
+        compose.onNodeWithText(app.getString(R.string.workspace_add)).performClick()
+        compose.onNodeWithTag("directory-browse").performClick()
+        compose.onNodeWithTag("folder/Project").assertIsDisplayed()
+        compose.onNodeWithTag("folder/.config").assertDoesNotExist()
+        val image = compose.onNodeWithTag("design").captureToImage().asAndroidBitmap()
+        File(app.cacheDir, "conversation-browser.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
 
     @Test fun capture() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -177,6 +325,23 @@ class ConversationDesignCapture {
         }
         save("conversation-layout.png")
         compose.runOnIdle { state = state.copy(connection = ConnectionStatus.CONNECTED) }
+        save("conversation-connected.png")
+        val sidebar = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("workspace-menu")))
+        val last = threads[2]
+        sidebar.performScrollToKey("recent:${last.serverId}/${last.id}")
+        val row = compose.onNodeWithTag("recent-chat/${last.serverId}/${last.id}").fetchSemanticsNode()
+        val card = compose.onNodeWithTag("navigation_docked_surface").fetchSemanticsNode().boundsInRoot
+        assertEquals(row.size.height.toFloat(), row.boundsInRoot.height, 1f)
+        val settings = compose.onNodeWithTag("sidebar-settings").fetchSemanticsNode().boundsInRoot
+        assertEquals(settings.top, sidebar.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        assertTrue(row.boundsInRoot.bottom <= settings.top)
+        save("conversation-sidebar-end.png")
+        sidebar.performScrollToIndex(0)
+        compose.onNodeWithTag("composer-plan").performClick()
+        save("conversation-plan.png")
+        compose.onNodeWithTag("composer-goal").performClick()
+        save("conversation-goal.png")
+        compose.onNodeWithTag("composer-goal").performClick()
         val contextRow = compose.onNodeWithTag("project-chat/${servers[0].id}/${threads[0].id}")
         contextRow.performMouseInput { rightClick() }
         compose.onNodeWithText(app.getString(R.string.conversation_rename)).assertIsDisplayed()
@@ -196,30 +361,36 @@ class ConversationDesignCapture {
         save("conversation-efforts.png")
         effort.performClick()
         compose.waitForIdle()
-        val mainChoice = compose.onNodeWithText(app.getString(R.string.agent_main))
+        val switchAgent = compose.onNodeWithText(app.getString(R.string.agent_switch))
         compose.mainClock.autoAdvance = false
         val openingRowWidth =
             try {
-                compose.onNodeWithContentDescription(app.getString(R.string.agent_switch)).performClick()
+                compose.onNodeWithContentDescription(app.getString(R.string.conversation_menu)).performClick()
                 compose.mainClock.advanceTimeByFrame()
                 compose.mainClock.advanceTimeBy(80)
                 save("conversation-agent-menu-opening.png")
-                mainChoice.fetchSemanticsNode().boundsInRoot.width
+                switchAgent.fetchSemanticsNode().boundsInRoot.width
             } finally {
                 compose.mainClock.autoAdvance = true
             }
-        mainChoice.assertIsDisplayed()
-        val expandedRowWidth = mainChoice.fetchSemanticsNode().boundsInRoot.width
+        switchAgent.assertIsDisplayed()
+        val expandedRowWidth = switchAgent.fetchSemanticsNode().boundsInRoot.width
         assertTrue(
             "Menu row width during opening: $openingRowWidth, expanded: $expandedRowWidth",
             openingRowWidth > 0 && openingRowWidth < expandedRowWidth - 1f,
         )
         save("conversation-summary.png")
+        switchAgent.performClick()
+        val mainChoice = compose.onNodeWithText(app.getString(R.string.agent_main))
+        mainChoice.assertIsDisplayed().assertIsSelected()
+        save("conversation-subagents.png")
         mainChoice.performClick()
-        compose.onNodeWithContentDescription(app.getString(R.string.nav_collapse_sessions)).performClick()
-        compose.onNodeWithTag("navigation_docked_surface").assertDoesNotExist()
-        save("conversation-wide.png")
+        switchAgent.assertDoesNotExist()
         val screen = compose.onNodeWithTag("design")
+        val timelineBefore = compose.onNodeWithTag("conversation-timeline").fetchSemanticsNode().boundsInRoot
+        val frame = screen.fetchSemanticsNode().boundsInRoot
+        assertEquals(frame.width, timelineBefore.width, 1f)
+        assertEquals(frame.left, timelineBefore.left, 1f)
         screen.performTouchInput {
             down(Offset(width * .90f, centerY))
             moveTo(Offset(width * .83f, centerY))
@@ -227,7 +398,18 @@ class ConversationDesignCapture {
         }
         val title = hasAnyAncestor(hasTestTag("conversation-title"))
         compose.onNode(title and hasText("调整会话布局")).assertIsDisplayed()
-        compose.onNode(title and hasText("验证平板交互")).assertIsDisplayed()
+        compose.onNode(title and hasText("验证平板交互")).assertDoesNotExist()
+        val timelineDuring = compose.onNodeWithTag("conversation-timeline").fetchSemanticsNode()
+        val neighbor = compose.onNodeWithTag("agent-timeline/device").fetchSemanticsNode()
+        assertEquals(frame.width, neighbor.positionInRoot.x - timelineDuring.positionInRoot.x, 2f)
+        assertEquals(card, compose.onNodeWithTag("navigation_docked_surface").fetchSemanticsNode().boundsInRoot)
+        val movingRows = compose.onAllNodes(hasAnyAncestor(hasTestTag("conversation-timeline")) and hasText("平板", substring = true))
+        assertTrue(
+            "Expected the transcript to cross behind the dock",
+            movingRows.fetchSemanticsNodes().any {
+                it.boundsInRoot.overlaps(card)
+            },
+        )
         save("conversation-swipe.png")
         screen.performTouchInput {
             moveTo(Offset(width * .10f, centerY))
@@ -257,5 +439,8 @@ class ConversationDesignCapture {
         assertEquals(first.size.height.toFloat(), first.boundsInRoot.height, 1f)
         compose.onNodeWithText(conversation.first().first).assertIsDisplayed()
         save("conversation-top.png")
+        compose.onNodeWithContentDescription(app.getString(R.string.nav_collapse_sessions)).performClick()
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        save("conversation-wide.png")
     }
 }

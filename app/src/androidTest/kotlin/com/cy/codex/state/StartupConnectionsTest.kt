@@ -154,6 +154,81 @@ class StartupConnectionsTest {
         }
 
     @Test
+    fun switchWithinProjectRestoresTheDraftBeforeHistoryArrives() =
+        runBlocking {
+            withRestoredThread { session, peer, store ->
+                withContext(Dispatchers.Main) { session.newThread() }
+                withTimeout(10_000) { session.state.first { it.selectedThreadId == "new-id" && !it.busy } }
+                val item = JSONObject().put("type", "agentMessage").put("id", "last").put("text", "Previous answer")
+                peer.notify("item/completed", JSONObject().put("threadId", "new-id").put("turnId", "turn").put("item", item))
+                withTimeout(10_000) { session.state.first { it.items.isNotEmpty() } }
+                store.saveDraft("summary-host", "same-id", "Earlier draft")
+                val response = CompletableDeferred<JSONObject>()
+                peer.holdResume = response
+                withContext(Dispatchers.Main) {
+                    session.updateDraft("New thread draft")
+                    session.selectProjectThread("summary-project", "same-id")
+                }
+                val held = withTimeout(10_000) { response.await() }
+                val switching = session.state.value
+                assertTrue(switching.busy)
+                assertEquals("same-id", switching.selectedThreadId)
+                assertTrue(switching.items.isEmpty())
+                assertEquals("Earlier draft", switching.draft)
+                assertEquals("Finish the fixture", switching.goal?.objective)
+                withContext(Dispatchers.Main) { session.updateDraft("Edited while loading") }
+                peer.send(held)
+                val loaded = withTimeout(10_000) { session.state.first { !it.busy } }
+                assertNull(loaded.error)
+                assertEquals("Edited while loading", loaded.draft)
+                assertEquals("New thread draft", store.draft("summary-host", "new-id"))
+            }
+        }
+
+    @Test
+    fun failedResumeKeepsTheDraftAndAllowsRetry() =
+        runBlocking {
+            withRestoredThread { session, peer, _ ->
+                withContext(Dispatchers.Main) { session.newThread() }
+                withTimeout(10_000) { session.state.first { it.selectedThreadId == "new-id" && !it.busy } }
+                val response = CompletableDeferred<JSONObject>()
+                peer.holdResume = response
+                withContext(Dispatchers.Main) { session.selectProjectThread("summary-project", "same-id") }
+                val held = withTimeout(10_000) { response.await() }
+                withContext(Dispatchers.Main) { session.updateDraft("Retry draft") }
+                peer.send(JSONObject().put("id", held.get("id")).put("error", JSONObject().put("message", "Fixture offline")))
+                val failed = withTimeout(10_000) { session.state.first { !it.busy } }
+                assertTrue(failed.resumeFailed)
+                assertEquals("Retry draft", failed.draft)
+                withContext(Dispatchers.Main) {
+                    session.sendDraft("summary-host", "same-id")
+                    assertFalse(session.state.value.busy)
+                    session.selectThread("same-id")
+                }
+                val loaded = withTimeout(10_000) { session.state.first { !it.busy } }
+                assertNull(loaded.error)
+                assertFalse(loaded.resumeFailed)
+                assertTrue(peer.turns.isEmpty())
+                assertEquals("Retry draft", loaded.draft)
+            }
+        }
+
+    @Test
+    fun directoryRequestsUseTheConnectedUsernameAndOnlyReturnDirectories() =
+        runBlocking {
+            withRestoredThread { session, peer, _ ->
+                val root = withContext(Dispatchers.Main) { session.readDirectory("summary-host") }
+                assertEquals("/home/fixture", root.path)
+                assertEquals(listOf(".settings", "app", "My Files", "Zoo"), root.folders)
+                val next = withContext(Dispatchers.Main) { session.readDirectory("summary-host", "/home/fixture/My Files") }
+                assertEquals(next.path, peer.directoryRead)
+                assertTrue(next.folders.isEmpty())
+                assertEquals("same-id", session.state.value.selectedThreadId)
+                assertFalse(session.state.value.busy)
+            }
+        }
+
+    @Test
     fun restoresChecklistAndGoalAndHandlesGoalNotifications() =
         runBlocking {
             withRestoredThread { session, peer, store ->
@@ -181,7 +256,53 @@ class StartupConnectionsTest {
                 val proposal = JSONObject().put("type", "plan").put("id", "proposal").put("text", "## Next steps")
                 peer.notify("item/completed", JSONObject(params.toString()).put("item", proposal))
                 withTimeout(10_000) { session.state.first { it.plan?.markdown == "## Next steps" } }
-                assertEquals("## Next steps", store.initialState().plan?.markdown)
+                assertEquals(expectedPlan.copy(markdown = "## Next steps"), store.initialState().plan)
+            }
+        }
+
+    @Test
+    fun completedAgentActivityRefreshesTheActiveThreadDescendants() =
+        runBlocking {
+            withRestoredThread { session, peer, _ ->
+                val activity =
+                    JSONObject()
+                        .put("id", "started")
+                        .put("type", "subAgentActivity")
+                        .put("kind", "started")
+                        .put("agentThreadId", "child")
+                        .put("agentPath", "root/builder")
+                peer.agent = JSONObject().put("id", "child").put("parentThreadId", "same-id").put("agentNickname", "Builder")
+                peer.notify(
+                    "item/completed",
+                    JSONObject().put("threadId", "same-id").put("turnId", "turn").put("item", activity),
+                )
+                val updated =
+                    withTimeout(10_000) {
+                        session.state.first { it.items.any { item -> item.id == "started" } && it.descendantsOf("same-id").isNotEmpty() }
+                    }
+                assertEquals("Builder", updated.descendantsOf("same-id").single().agentName)
+                assertEquals("root/builder", updated.items.single().text)
+            }
+        }
+
+    @Test
+    fun liveSettingsAndCatalogFollowTheSelectedThreadProvider() =
+        runBlocking {
+            withRestoredThread { session, peer, _ ->
+                val settings =
+                    JSONObject()
+                        .put("modelProvider", "custom")
+                        .put("model", "test-model")
+                        .put("effort", "high")
+                        .put("collaborationMode", JSONObject().put("mode", "plan"))
+                peer.notify("thread/settings/updated", JSONObject().put("threadId", "same-id").put("threadSettings", settings))
+                val current = withTimeout(10_000) { session.state.first { it.models.singleOrNull()?.id == "test-model" } }
+                assertEquals("test-model", current.selectedModel)
+                assertEquals("high", current.selectedEffort)
+                assertEquals(true, current.planMode)
+                peer.catalogModel = "new-model"
+                peer.notify("model/list/changed", JSONObject().put("modelProvider", "custom"))
+                withTimeout(10_000) { session.state.first { it.models.singleOrNull()?.id == "new-model" } }
             }
         }
 
@@ -281,6 +402,14 @@ class StartupConnectionsTest {
         private val input = PipedInputStream(4096)
         private val peer = DataOutputStream(PipedOutputStream(input))
         private val thread = JSONObject().put("id", "same-id").put("name", host).put("cwd", "/work")
+
+        @Volatile var directoryRead = ""
+
+        @Volatile var catalogModel = "test-model"
+
+        @Volatile var agent: JSONObject? = null
+
+        @Volatile var holdResume: CompletableDeferred<JSONObject>? = null
         val turns = mutableListOf<JSONObject>()
         lateinit var resumeConfig: JSONObject
         lateinit var startConfig: JSONObject
@@ -311,8 +440,33 @@ class StartupConnectionsTest {
                     onRequest(request.getString("method"))
                     val result =
                         when (request.getString("method")) {
+                            "fs/readDirectory" -> {
+                                directoryRead = request.getJSONObject("params").getString("path")
+                                val entries = JSONArray()
+                                if (directoryRead == "/home/fixture") {
+                                    for (name in listOf("Zoo", ".settings", "My Files", "app", "readme.md")) {
+                                        entries.put(JSONObject().put("fileName", name).put("isDirectory", name != "readme.md"))
+                                    }
+                                }
+                                JSONObject().put("entries", entries)
+                            }
+
+                            "model/list" -> {
+                                val data = JSONArray()
+                                if (request.getJSONObject("params").optString("modelProvider") == "custom") {
+                                    data.put(JSONObject().put("model", catalogModel))
+                                }
+                                JSONObject().put("data", data)
+                            }
+
                             "thread/list" -> {
-                                JSONObject().put("data", JSONArray().put(thread))
+                                val data = JSONArray()
+                                if (request.getJSONObject("params").optString("ancestorThreadId") == "same-id") {
+                                    agent?.let { data.put(it) }
+                                } else {
+                                    data.put(thread)
+                                }
+                                JSONObject().put("data", data)
                             }
 
                             "thread/resume" -> {
@@ -343,7 +497,9 @@ class StartupConnectionsTest {
                                 JSONObject()
                             }
                         }
-                    send(JSONObject().put("id", request.get("id")).put("result", result))
+                    val response = JSONObject().put("id", request.get("id")).put("result", result)
+                    if (request.getString("method") == "thread/resume" && holdResume?.complete(response) == true) return
+                    send(response)
                 }
             }
         val connection = WebSocketConnection(input, output, peer::close)
@@ -354,7 +510,7 @@ class StartupConnectionsTest {
         ) = send(JSONObject().put("method", method).put("params", params))
 
         @Synchronized
-        private fun send(message: JSONObject) {
+        fun send(message: JSONObject) {
             val response = message.toString().encodeToByteArray()
             peer.writeByte(0x81)
             if (response.size < 126) {

@@ -1,5 +1,6 @@
 package com.cy.codex.remote
 
+import android.content.Context
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
@@ -15,7 +16,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
@@ -82,6 +82,7 @@ object SshTransport {
         }
 
     suspend fun connect(
+        context: Context,
         profile: SshProfile,
         credentials: SshCredentials,
     ): WebSocketConnection {
@@ -121,6 +122,8 @@ object SshTransport {
                 val jsch = JSch()
                 val repository = PinnedHostKeyRepository(profile)
                 try {
+                    val addresses = resolveServerAddresses(context, profile.host)
+                    if (!continuation.isActive) return@launch
                     jsch.hostKeyRepository = repository
                     credentials.privateKey?.let {
                         jsch.addIdentity(
@@ -140,7 +143,7 @@ object SshTransport {
                                 port: Int,
                             ): Socket {
                                 var failure: IOException? = null
-                                for (address in InetAddress.getAllByName(host)) {
+                                for (address in addresses) {
                                     val network = Socket()
                                     networkSocket.set(network)
                                     try {
@@ -245,7 +248,7 @@ object SshTransport {
             codex="$1"
             if [ "$codex" = "codex" ]; then
               packages="${CODEX_HOME:-$HOME/.codex}/packages"
-              for binary in "$packages/app-server-daemon/current/bin/codex" \
+              for binary in "$packages/app-server-daemon/current/bin/codex" "$packages/app-server-daemon/current/codex" \
                             "$packages/standalone/current/bin/codex" "$packages/standalone/current/codex"; do
                 if [ -x "$binary" ]; then codex="$binary"; break; fi
               done

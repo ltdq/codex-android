@@ -16,6 +16,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -130,6 +132,46 @@ class ConversationTimelineTest {
     }
 
     @Test
+    fun draggingToHistoryLoadsOnePageAndKeepsTheVisibleMessageInPlace() {
+        var entries by mutableStateOf(List(30, ::entry))
+        var requests = 0
+        showContent { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun loadOlder() {
+                        requests++
+                    }
+                }
+            Conversation(
+                ClientState(
+                    connection = ConnectionStatus.CONNECTED,
+                    selectedThreadId = "thread",
+                    activeServerId = "server",
+                    items = entries,
+                    hasOlder = true,
+                ),
+                actions,
+                onBack = {},
+            )
+        }
+        awaitText("message 29")
+        val timeline = compose.onNodeWithTag("conversation-timeline")
+        timeline.performScrollToIndex(0)
+        compose.onNodeWithTag("conversation-entry/0").assertExists()
+        compose.runOnIdle { assertEquals(0, requests) }
+        timeline.performTouchInput { swipeDown(startY = height * .25f, endY = height * .50f, durationMillis = 400) }
+        compose.runOnIdle { assertEquals(1, requests) }
+        val original = bounds("conversation-entry/0")
+        compose.runOnIdle { entries = List(10) { entry(it - 10).copy(text = "**Older message** $it") } + entries }
+        compose.waitForIdle()
+        assertEquals(original.top, bounds("conversation-entry/0").top, 1f)
+        compose.runOnIdle { assertEquals(1, requests) }
+        timeline.performScrollToIndex(0)
+        timeline.performTouchInput { swipeDown() }
+        compose.runOnIdle { assertEquals(2, requests) }
+    }
+
+    @Test
     fun disconnectedConversationOffersItsServerAboveDraft() {
         val server = RemoteServer("offline", "Studio", SshProfile(host = "localhost", username = "tester"))
         var connection by mutableStateOf(ConnectionStatus.DISCONNECTED)
@@ -156,6 +198,82 @@ class ConversationTimelineTest {
         assertTrue(card.top >= composer.top && card.bottom < draft.top)
         reconnect.performClick()
         reconnect.assertDoesNotExist()
+    }
+
+    @Test
+    fun draftStaysEditableAndSendWaitsForTheSelectedThread() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var state by mutableStateOf(
+            ClientState(activeServerId = "server", selectedThreadId = "thread", connection = ConnectionStatus.CONNECTED, busy = true),
+        )
+        showContent { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun updateDraft(
+                        serverId: String,
+                        threadId: String,
+                        text: String,
+                    ) {
+                        state = state.copy(draft = text)
+                    }
+
+                    override fun selectThread(id: String) {
+                        assertEquals("thread", id)
+                        state = state.copy(resumeFailed = false, items = listOf(entry(1)))
+                    }
+                }
+            Conversation(state, actions, onBack = {})
+        }
+        val retry = compose.onNodeWithText(context.getString(R.string.thread_resume_retry))
+        val send = compose.onNodeWithContentDescription(context.getString(R.string.conversation_send))
+        val draft = compose.onNodeWithContentDescription(context.getString(R.string.conversation_draft))
+        draft.performTextInput("Waiting for history")
+        send.assertIsNotEnabled()
+        compose.onNodeWithText(context.getString(R.string.thread_empty_conversation)).assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(busy = false, resumeFailed = true) }
+        send.assertIsNotEnabled()
+        retry.performClick()
+        retry.assertDoesNotExist()
+        awaitText("message 1")
+        draft.assert(hasText("Waiting for history"))
+        send.assertIsEnabled()
+    }
+
+    @Test
+    fun composerRetainsItsTouchTargetWhenSwitchingBetweenSendAndInterrupt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var state by mutableStateOf(
+            ClientState(activeServerId = "server", selectedThreadId = "thread", connection = ConnectionStatus.CONNECTED),
+        )
+        var interrupted = false
+        showContent { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun sendDraft(
+                        serverId: String,
+                        threadId: String,
+                    ) {
+                        state = state.copy(draft = "", activeTurnId = "active")
+                    }
+
+                    override fun interrupt() {
+                        interrupted = true
+                        state = state.copy(activeTurnId = null)
+                    }
+                }
+            Conversation(state, actions, onBack = {})
+        }
+        val send = compose.onNodeWithContentDescription(context.getString(R.string.conversation_send))
+        val stop = compose.onNodeWithContentDescription(context.getString(R.string.conversation_interrupt))
+        send.assertIsNotEnabled()
+        val target = send.fetchSemanticsNode().boundsInRoot
+        assertEquals(with(compose.density) { 48.dp.toPx() }, target.width, 1f)
+        compose.runOnIdle { state = state.copy(draft = "Run checks") }
+        send.performClick()
+        assertEquals(target, stop.fetchSemanticsNode().boundsInRoot)
+        stop.performClick()
+        send.assertIsNotEnabled()
+        assertTrue(interrupted)
     }
 
     @Test
@@ -213,7 +331,7 @@ class ConversationTimelineTest {
         }
         val viewport = bounds("conversation-timeline")
         val header = bounds("conversation-header")
-        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.toPx() }
+        val overhang = with(compose.density) { GlassTopAppBarDefaults.ProgressiveBlurOverhang.toPx() }
         assertTrue(header.bottom - viewport.top + overhang > viewport.height / 2f)
         assertEquals(viewport.center.y, bounds("edge-blur-top").bottom, 1f)
         assertEquals(viewport.center.y, bounds("edge-blur-bottom").top, 1f)
@@ -221,29 +339,65 @@ class ConversationTimelineTest {
 
     @Test
     fun progressAboveDraftFollowsTheConversationAndCanExpand() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val goal = ThreadGoal("Ship the patch", "paused", 20, 100, 70)
         val plan =
-            TurnPlan("turn", "Verify on device", listOf(PlanStep("Read the layout", "completed"), PlanStep("Run checks", "inProgress")))
+            TurnPlan(
+                "turn",
+                "Verify on device",
+                listOf(PlanStep("Read the layout", "completed"), PlanStep("Run checks", "inProgress"), PlanStep("Publish", "pending")),
+                markdown = "Release notes",
+            )
         var state by mutableStateOf(ClientState(activeServerId = "host", selectedThreadId = "first", plan = plan))
         showContent { Conversation(state, it, onBack = {}) }
+
         val goalRow = compose.onNodeWithTag("composer-goal")
         val planRow = compose.onNodeWithTag("composer-plan")
+        val goalDetails = compose.onNodeWithTag("composer-goal-details")
+        val planDetails = compose.onNodeWithTag("composer-plan-details")
+        val rowHeight = with(compose.density) { 48.dp.toPx() }
+        val inset = with(compose.density) { 12.dp.toPx() }
+
         goalRow.assertDoesNotExist()
-        planRow.performClick()
-        compose.onNodeWithText("Read the layout").assertExists()
+        planRow.assert(hasText("Run checks")).assert(hasText("1/3"))
+        assertEquals(rowHeight, bounds("composer-plan").height, 1f)
+        assertEquals(bounds("conversation-composer-card").top, bounds("composer-plan").bottom, 1f)
         compose.runOnIdle { state = state.copy(goal = goal) }
+        goalRow.assert(hasText(goal.objective)).assert(hasText(context.getString(R.string.goal_paused)))
+        assertEquals(rowHeight, bounds("composer-goal").height, 1f)
+        assertEquals(bounds("composer-plan").top, bounds("composer-goal").bottom, with(compose.density) { 1.dp.toPx() })
+        assertEquals(bounds("composer-plan").left, bounds("composer-goal").left, 1f)
+        assertEquals(bounds("composer-plan").right, bounds("composer-goal").right, 1f)
+        assertEquals(inset, bounds("composer-plan").left - bounds("conversation-composer-card").left, 1f)
+
+        planRow.performClick()
+        goalDetails.assertDoesNotExist()
+        planDetails.assertExists()
+        compose.onNodeWithText("Verify on device").assertExists()
+        plan.steps.forEach { compose.onNodeWithText(it.step).assertExists() }
+        awaitText("Release notes")
+        assertTrue(bounds("composer-plan-details").bottom <= bounds("conversation-composer-card").top)
         goalRow.performClick()
-        compose.onNodeWithText("Read the layout").assertDoesNotExist()
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        planDetails.assertDoesNotExist()
+        goalDetails.assertExists()
+        compose.onNodeWithText(goal.objective).assertExists()
         compose.onNodeWithText(context.getString(R.string.goal_tokens, 20L, 100L)).assertExists()
-        val draft = compose.onNodeWithContentDescription(context.getString(R.string.conversation_draft))
-        assertTrue(planRow.fetchSemanticsNode().boundsInRoot.bottom <= draft.fetchSemanticsNode().boundsInRoot.top)
-        compose.runOnIdle { state = state.copy(selectedThreadId = "second", plan = null) }
+        assertTrue(bounds("composer-goal-details").bottom <= bounds("composer-plan").top)
+        goalRow.performClick()
+        goalDetails.assertDoesNotExist()
+
+        goalRow.performClick()
+        compose.runOnIdle { state = state.copy(selectedThreadId = "second") }
+        goalDetails.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(plan = null) }
         planRow.assertDoesNotExist()
-        goalRow.assertExists()
-        compose.onNodeWithText(context.getString(R.string.goal_tokens, 20L, 100L)).assertDoesNotExist()
+        assertEquals(bounds("conversation-composer-card").top, bounds("composer-goal").bottom, 1f)
+        assertEquals(inset, bounds("composer-goal").left - bounds("conversation-composer-card").left, 1f)
+        goalRow.performClick()
+        compose.onNodeWithText(context.getString(R.string.goal_tokens, 20L, 100L)).assertExists()
         compose.runOnIdle { state = state.copy(goal = null) }
         goalRow.assertDoesNotExist()
+        goalDetails.assertDoesNotExist()
     }
 
     @Test
@@ -355,8 +509,78 @@ class ConversationTimelineTest {
         compose.onNodeWithText("First option").performClick()
         compose.onNodeWithText(context.getString(R.string.approval_other_answer)).performClick()
         compose.onNode(hasSetTextAction()).performTextInput("Custom choice")
+        compose.onNodeWithText("First option").performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.approval_other_answer)).performClick()
+        compose.onNode(hasSetTextAction()).assert(hasText("Custom choice"))
         compose.onNodeWithText(context.getString(R.string.approval_submit)).performClick()
         compose.runOnIdle { assertEquals(mapOf("q" to "Custom choice"), submitted) }
+    }
+
+    @Test
+    fun approvalDialogClosesWhenTheQueueDrainsAndStaysClosedForANewRequest() {
+        val request = PendingApproval("request", "thread", "item/commandExecution/requestApproval", "", "", command = "pwd")
+        var state by mutableStateOf(
+            ClientState(selectedThreadId = "thread", connection = ConnectionStatus.CONNECTED, approvals = listOf(request)),
+        )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        showContent { Conversation(state, it, onBack = {}) }
+
+        val pending = compose.onNodeWithText(context.getString(R.string.approval_pending, 1))
+        pending.performClick()
+        compose.onNodeWithText("pwd").assertExists()
+        compose.runOnIdle { state = state.copy(approvals = emptyList()) }
+        compose.onNodeWithText("pwd").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(approvals = listOf(request.copy(id = "next", command = "whoami"))) }
+        compose.onNodeWithText("whoami").assertDoesNotExist()
+        pending.performClick()
+        compose.onNodeWithText("whoami").assertExists()
+    }
+
+    @Test
+    fun draftFollowsTheSelectedThreadAndClearsAfterSending() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var state by mutableStateOf(
+            ClientState(activeServerId = "server", selectedThreadId = "first", connection = ConnectionStatus.CONNECTED),
+        )
+        var sent: String? = null
+        showContent { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun updateDraft(
+                        serverId: String,
+                        threadId: String,
+                        text: String,
+                    ) {
+                        assertEquals(state.activeServerId, serverId)
+                        assertEquals(state.selectedThreadId, threadId)
+                        state = state.copy(draft = text)
+                    }
+
+                    override fun sendDraft(
+                        serverId: String,
+                        threadId: String,
+                    ) {
+                        sent = state.draft
+                        state = state.copy(draft = "")
+                    }
+                }
+            Conversation(state, actions, onBack = {})
+        }
+        val draft = compose.onNodeWithContentDescription(context.getString(R.string.conversation_draft))
+        draft.performTextInput("First draft")
+        compose.runOnIdle {
+            assertEquals("First draft", state.draft)
+            state = state.copy(selectedThreadId = "second", draft = "Second draft")
+        }
+        draft.assert(hasText("Second draft"))
+        draft.performTextInput("!")
+        compose.onNodeWithContentDescription(context.getString(R.string.conversation_send)).performClick()
+        compose.runOnIdle {
+            assertEquals("Second draft!", sent)
+            assertEquals("", state.draft)
+        }
+        draft.assert(hasText(""))
     }
 
     private fun entry(index: Int) = ConversationItem(index.toString(), "turn", "agentMessage", "message $index")
@@ -434,10 +658,11 @@ class ConversationTimelineTest {
         }
         assertEquals(viewport.top, topBlur.top, 1f)
         assertEquals(viewport.bottom, bottomBlur.bottom, 1f)
-        assertEquals(topBlur.height, bottomBlur.height, 1f)
-        val overhang = with(compose.density) { GlassTopAppBarDefaults.BandOverhang.toPx() }
+        val overhang = with(compose.density) { GlassTopAppBarDefaults.ProgressiveBlurOverhang.toPx() }
         val bandHeight = minOf(header.bottom - viewport.top + overhang, viewport.height / 2f)
         assertEquals(bandHeight, topBlur.height, 1f)
+        val bottomHeight = minOf(viewport.bottom - composer.top + overhang, viewport.height / 2f)
+        assertEquals(bottomHeight, bottomBlur.height, 2f)
         assertTrue(topBlur.overlaps(header) && bottomBlur.overlaps(composer))
         assertTrue(viewport.overlaps(header) && viewport.overlaps(composer))
         val gap = with(compose.density) { 8.dp.roundToPx() }

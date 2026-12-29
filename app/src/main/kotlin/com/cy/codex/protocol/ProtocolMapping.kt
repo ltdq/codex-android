@@ -39,19 +39,37 @@ internal fun JsonObject.array(key: String): List<JsonElement> = (get(key) as? Js
 
 internal fun JsonObject.optional(key: String): String? = string(key).takeIf { it.isNotEmpty() }
 
-internal fun JsonObject.turnPlan(): TurnPlan? {
+internal fun JsonObject.turnPlan(current: TurnPlan? = null): TurnPlan? {
+    val turnId = string("turnId")
     val steps = array("plan").filterIsInstance<JsonObject>().map { PlanStep(it.string("step"), it.string("status")) }
-    return if (steps.isEmpty()) null else TurnPlan(string("turnId"), optional("explanation"), steps)
+    val markdown = current?.takeIf { it.turnId == turnId }?.markdown
+    val explanation = optional("explanation")
+    return if (steps.isEmpty() && explanation == null && markdown == null) null else TurnPlan(turnId, explanation, steps, markdown)
 }
 
-internal fun JsonObject.proposedPlan(turnId: String): TurnPlan? =
-    if (string("type") == "plan") optional("text")?.let { TurnPlan(turnId, null, emptyList(), it) } else null
+internal fun JsonObject.proposedPlan(
+    turnId: String,
+    current: TurnPlan? = null,
+): TurnPlan? {
+    if (string("type") != "plan") return null
+    val text = optional("text") ?: return null
+    return current?.takeIf { it.turnId == turnId }?.copy(markdown = text) ?: TurnPlan(turnId, null, emptyList(), text)
+}
 
-internal fun latestHistoryPlan(turns: List<JsonObject>, cached: TurnPlan?, older: Boolean): TurnPlan? {
+internal fun latestHistoryPlan(
+    turns: List<JsonObject>,
+    cached: TurnPlan?,
+    older: Boolean,
+): TurnPlan? {
     if (older && cached != null && turns.none { it.string("id") == cached.turnId }) return cached
     for (turn in turns.asReversed()) {
         val id = turn.string("id")
-        val proposal = turn.array("items").asReversed().filterIsInstance<JsonObject>().firstNotNullOfOrNull { it.proposedPlan(id) }
+        val proposal =
+            turn
+                .array("items")
+                .asReversed()
+                .filterIsInstance<JsonObject>()
+                .firstNotNullOfOrNull { it.proposedPlan(id, cached) }
         if (proposal != null) return proposal
         if (id == cached?.turnId) return cached
     }
@@ -75,8 +93,9 @@ internal fun JsonElement.display(): String =
 
 internal fun threadStatus(status: JsonObject): String = status.array("activeFlags").firstOrNull()?.display() ?: status.string("type")
 
-internal fun threadSummary(thread: JsonObject): ThreadSummary =
-    ThreadSummary(
+internal fun threadSummary(thread: JsonObject): ThreadSummary {
+    val spawn = thread.obj("source").obj("subagent").obj("thread_spawn")
+    return ThreadSummary(
         id = thread.string("id"),
         title =
             thread.optional("name") ?: thread
@@ -87,23 +106,59 @@ internal fun threadSummary(thread: JsonObject): ThreadSummary =
         preview = thread.string("preview"),
         cwd = thread.string("cwd"),
         status = threadStatus(thread.obj("status")),
-        parentThreadId = thread.optional("parentThreadId") ?: thread.obj("source").obj("subAgent").obj("thread_spawn").optional("parent_thread_id"),
-        agentName = thread.optional("agentNickname") ?: thread.optional("agentRole"),
-        updatedAt = thread.string("updatedAt").toLongOrNull() ?: 0,
+        parentThreadId = thread.optional("parentThreadId") ?: spawn.optional("parent_thread_id"),
+        agentName =
+            thread.optional("agentNickname") ?: spawn.optional("agent_nickname") ?: thread.optional("agentRole")
+                ?: spawn.optional("agent_role"),
+        updatedAt = (thread.optional("recencyAt") ?: thread.string("updatedAt")).toLongOrNull() ?: 0,
         gitBranch = thread.obj("gitInfo").optional("branch"),
     )
+}
+
+private fun JsonObject.fileChange(
+    turnId: String,
+    id: String,
+    status: String,
+): ConversationItem {
+    val changes = array("changes").filterIsInstance<JsonObject>()
+    return ConversationItem(
+        id,
+        turnId,
+        "fileChange",
+        changes.joinToString("\n\n") { it.string("path") + "\n" + it.string("diff") },
+        status = status,
+        filePaths = changes.flatMap { listOfNotNull(it.optional("path"), it.obj("kind").optional("move_path")) },
+    )
+}
 
 internal fun conversationItem(
     item: JsonObject,
     turnId: String,
 ): ConversationItem {
     val kind = item.string("type")
+    if (kind == "fileChange") return item.fileChange(turnId, item.string("id"), item.string("status"))
+    if (kind == "subAgentActivity") {
+        val status =
+            when (val activity = item.string("kind")) {
+                "started", "interacted" -> "inProgress"
+                else -> activity
+            }
+        return ConversationItem(
+            id = item.string("id"),
+            turnId = turnId,
+            kind = kind,
+            text = item.optional("agentPath") ?: item.string("agentThreadId"),
+            details = listOfNotNull(item.optional("model"), item.optional("reasoningEffort")).joinToString(" · "),
+            status = status,
+        )
+    }
     val text =
         when (kind) {
             "userMessage" -> {
                 item.array("content").joinToString("\n") { value ->
                     val content = value as? JsonObject ?: return@joinToString value.display()
-                    content.optional("text") ?: content.optional("path") ?: content.optional("url") ?: content.toString()
+                    content.optional("text") ?: content.optional("path") ?: content.optional("fileId") ?: content.optional("url")
+                        ?: content.toString()
                 }
             }
 
@@ -119,11 +174,20 @@ internal fun conversationItem(
                 item.string("command")
             }
 
-            "fileChange" -> {
-                item.array("changes").joinToString("\n\n") { value ->
-                    val change = value as? JsonObject ?: return@joinToString value.display()
-                    change.string("path") + "\n" + change.string("diff")
-                }
+            "hookPrompt" -> {
+                item.array("fragments").filterIsInstance<JsonObject>().joinToString("\n") { it.string("text") }
+            }
+
+            "functionCallOutput" -> {
+                item.string("name")
+            }
+
+            "enteredReviewMode", "exitedReviewMode" -> {
+                item.string("review")
+            }
+
+            "sleep" -> {
+                "clock.sleep(" + item.string("durationMs") + " ms)"
             }
 
             "mcpToolCall" -> {
@@ -148,17 +212,30 @@ internal fun conversationItem(
         }
     val details =
         when (kind) {
-            "commandExecution" -> item.string("aggregatedOutput")
-            "mcpToolCall" -> listOfNotNull(item["arguments"], item["result"], item["error"]).filter { it != JsonNull }.joinToString("\n")
-            "agentMessage", "userMessage", "reasoning", "plan", "fileChange" -> ""
-            else -> item.toString()
+            "commandExecution" -> {
+                item.string("aggregatedOutput")
+            }
+
+            "mcpToolCall" -> {
+                listOfNotNull(item["arguments"], item["result"], item["error"]).filter { it != JsonNull }.joinToString("\n")
+            }
+
+            "functionCallOutput" -> {
+                when (val output = item["output"]) {
+                    is JsonArray -> output.filterIsInstance<JsonObject>().mapNotNull { it.optional("text") }.joinToString("\n")
+                    else -> item.string("output")
+                }
+            }
+
+            "agentMessage", "userMessage", "reasoning", "plan", "hookPrompt", "enteredReviewMode", "exitedReviewMode", "sleep" -> {
+                ""
+            }
+
+            else -> {
+                item.toString()
+            }
         }
-    val filePaths =
-        item.array("changes").flatMap { value ->
-            val change = value as? JsonObject ?: return@flatMap emptyList()
-            listOfNotNull(change.optional("path"), change.obj("kind").optional("move_path"))
-        }
-    return ConversationItem(item.string("id"), turnId, kind, text, details, item.string("status"), filePaths)
+    return ConversationItem(item.string("id"), turnId, kind, text, details, item.string("status"))
 }
 
 /** Canonical completion replaces streamed text; replayed start events cannot erase it. */
@@ -167,6 +244,12 @@ internal class ConversationReducer {
     private val completed = HashSet<String>()
     private val textDeltas = mutableMapOf<String, StringBuilder>()
     private val outputDeltas = mutableMapOf<String, StringBuilder>()
+    private val reasoningParts = mutableMapOf<String, ReasoningPart>()
+
+    private data class ReasoningPart(
+        val summary: Boolean,
+        val index: Int,
+    )
 
     private fun key(
         turn: String,
@@ -178,6 +261,7 @@ internal class ConversationReducer {
         completed.clear()
         textDeltas.clear()
         outputDeltas.clear()
+        reasoningParts.clear()
     }
 
     fun snapshot(): List<ConversationItem> {
@@ -203,6 +287,7 @@ internal class ConversationReducer {
             items[itemKey] = if (itemKey in completed) live[itemKey] ?: snapshot else snapshot
             textDeltas.remove(itemKey)
             outputDeltas.remove(itemKey)
+            reasoningParts.remove(itemKey)
             if (snapshot.turnId in completedTurnIds) completed.add(itemKey)
         }
         live.forEach { [itemKey, value] ->
@@ -222,11 +307,61 @@ internal class ConversationReducer {
             completed.add(key)
             textDeltas.remove(key)
             outputDeltas.remove(key)
+            reasoningParts.remove(key)
         }
     }
 
     fun put(value: ConversationItem) {
         items[key(value.turnId, value.id)] = value
+    }
+
+    fun stream(
+        method: String,
+        params: JsonObject,
+    ) {
+        val turn = params.string("turnId")
+        val id = params.string("itemId")
+        val key = key(turn, id)
+        if (key in completed) return
+        val text = params.string("delta")
+        when (method) {
+            "item/agentMessage/delta" -> {
+                delta(turn, id, "agentMessage", text)
+            }
+
+            "item/plan/delta" -> {
+                delta(turn, id, "plan", text)
+            }
+
+            "item/commandExecution/outputDelta" -> {
+                delta(turn, id, "commandExecution", text, details = true)
+            }
+
+            "item/fileChange/outputDelta" -> {
+                delta(turn, id, "fileChange", text, details = true)
+            }
+
+            // Each patch is a full snapshot of the changes observed so far.
+            "item/fileChange/patchUpdated" -> {
+                put(params.fileChange(turn, id, "inProgress"))
+            }
+
+            "item/mcpToolCall/progress" -> {
+                delta(turn, id, "mcpToolCall", params.string("message") + "\n", details = true)
+            }
+
+            "item/reasoning/summaryTextDelta", "item/reasoning/textDelta" -> {
+                val summary = method == "item/reasoning/summaryTextDelta"
+                val part = ReasoningPart(summary, params.string(if (summary) "summaryIndex" else "contentIndex").toIntOrNull() ?: 0)
+                val previous = reasoningParts[key]
+                if (previous?.summary == true && !summary) return
+                // The final reasoning item prefers the summary over raw content as well.
+                if (previous?.summary == false && summary) textDeltas[key] = StringBuilder()
+                val separate = previous?.summary == summary && previous.index != part.index
+                delta(turn, id, "reasoning", if (separate) "\n$text" else text)
+                reasoningParts[key] = part
+            }
+        }
     }
 
     fun delta(

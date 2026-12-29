@@ -15,10 +15,13 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 
 private typealias OverlayContent = @Composable BoxScope.(Backdrop) -> Unit
+
+internal val LocalNavigationScene = staticCompositionLocalOf<Backdrop?> { null }
 
 private val LocalNavigationOverlays = staticCompositionLocalOf<SnapshotStateList<State<OverlayContent>>?> { null }
 
@@ -26,13 +29,17 @@ private val LocalNavigationOverlays = staticCompositionLocalOf<SnapshotStateList
 internal fun NavigationOverlayHost(
     modifier: Modifier,
     sceneModifier: Modifier,
+    scene: LayerBackdrop = rememberLayerBackdrop(backgroundColor = shellSurfaceTones().background),
+    compact: Boolean = false,
+    menuVisible: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val entries = remember { mutableStateListOf<State<OverlayContent>>() }
-    val scene = rememberLayerBackdrop()
     Box(modifier) {
-        CompositionLocalProvider(LocalNavigationOverlays provides entries) {
-            Box(Modifier.fillMaxSize().layerBackdrop(scene).then(sceneModifier), content = content)
+        CompositionLocalProvider(LocalNavigationOverlays provides entries, LocalNavigationScene provides scene) {
+            WorkspaceMotion(compact, menuVisible) {
+                Box(Modifier.fillMaxSize().layerBackdrop(scene).then(sceneModifier), content = content)
+            }
         }
         // The sampled scene and its overlays must be siblings, including during dismissal.
         entries.forEach { entry ->

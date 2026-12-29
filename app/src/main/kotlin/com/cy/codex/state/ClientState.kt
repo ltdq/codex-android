@@ -31,6 +31,11 @@ data class RemoteServer(
     val accountId: String = id,
 )
 
+data class RemoteDirectory(
+    val path: String,
+    val folders: List<String>,
+)
+
 data class ProjectWorkspace(
     val id: String,
     val serverId: String,
@@ -176,6 +181,7 @@ data class ClientState(
     val draft: String = "",
     val backgroundConnections: Map<String, ConnectionStatus> = emptyMap(),
     val restoring: Boolean = false,
+    val resumeFailed: Boolean = false,
     val plan: TurnPlan? = null,
     val goal: ThreadGoal? = null,
 ) {
@@ -226,6 +232,11 @@ interface ClientActions {
     fun cancelLogin()
 
     fun removeServer(id: String)
+
+    suspend fun readDirectory(
+        serverId: String,
+        path: String? = null,
+    ): RemoteDirectory
 
     fun openProject(id: String)
 

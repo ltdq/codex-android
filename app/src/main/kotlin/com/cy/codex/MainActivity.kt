@@ -20,8 +20,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.cy.codex.state.ConnectionStatus
-import com.cy.codex.ui.component.ShellDialog
-import com.cy.codex.ui.screen.ApprovalPanel
 import com.cy.codex.ui.screen.MainScreen
 import com.cy.codex.ui.theme.CodexTheme
 import kotlinx.coroutines.flow.first
@@ -75,17 +73,17 @@ class MainActivity : ComponentActivity() {
                     app.session.restoreConnections()
                 }
                 Scaffold {
-                    MainScreen(state = state, actions = app.session)
-                    requestTarget?.let { target ->
-                        val request = target.resolve(state)
-                        if (request != null) {
-                            ShellDialog(show = true, onDismissRequest = ::closeRequest, backdrop = null) {
-                                ApprovalPanel(state, app.session, request)
-                            }
-                        } else {
-                            LaunchedEffect(target) { closeRequest() }
-                        }
+                    val target = requestTarget
+                    val request = target?.resolve(state)
+                    LaunchedEffect(target, request) {
+                        if (target != null && request == null) closeRequest()
                     }
+                    MainScreen(
+                        state = state,
+                        actions = app.session,
+                        notificationRequest = request,
+                        onCloseNotification = ::closeRequest,
+                    )
                 }
             }
         }

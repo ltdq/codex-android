@@ -4,25 +4,33 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
 import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
+import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.ProjectWorkspace
+import com.cy.codex.ui.component.ClientGlyph
+import com.cy.codex.ui.component.ClientIcon
 import com.cy.codex.ui.component.DialogAction
 import com.cy.codex.ui.component.ShellDialog
 import com.cy.codex.ui.component.focusedImePadding
@@ -43,37 +51,64 @@ internal fun ProjectSessionDialog(
     onDismiss: () -> Unit,
     onCreated: () -> Unit,
     onAddServer: () -> Unit,
-    visible: Boolean = true,
-    createProjectOnly: Boolean = false,
-    backdrop: Backdrop? = null,
+    visible: Boolean,
+    createProjectOnly: Boolean,
+    backdrop: Backdrop,
 ) {
     var addingProject by rememberSaveable { mutableStateOf(false) }
     var serverId by rememberSaveable { mutableStateOf(state.activeServerId ?: state.servers.firstOrNull()?.id) }
     val name = rememberTextFieldState()
-    val cwd = rememberTextFieldState()
+    val cwd = key(serverId) { rememberTextFieldState() }
+    var browsing by rememberSaveable(serverId) { mutableStateOf(false) }
+    val server = state.servers.find { it.id == serverId }
+    val status = server?.let { state.connectionFor(it.id) }
+    val close = {
+        if (browsing) browsing = false else onDismiss()
+    }
     var serverIdsBeforeAdd by rememberSaveable { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(state.servers, visible) {
+        if (!visible) return@LaunchedEffect
         val beforeAdd = serverIdsBeforeAdd
         val added = beforeAdd?.let { ids -> state.servers.lastOrNull { it.id !in ids } }
         if (added != null) {
             serverId = added.id
-            serverIdsBeforeAdd = null
         } else if (state.servers.none { it.id == serverId }) {
             serverId = state.servers.firstOrNull()?.id
         }
+        serverIdsBeforeAdd = null
     }
-    if (!visible) return
     val chooseProject = !createProjectOnly && !addingProject && state.projects.isNotEmpty()
     val addServer = {
         serverIdsBeforeAdd = state.servers.map { it.id }
         onAddServer()
     }
     ShellDialog(
-        show = true,
-        onDismissRequest = onDismiss,
+        show = visible,
+        onDismissRequest = close,
         backdrop = backdrop,
-        title = stringResource(if (createProjectOnly || addingProject) R.string.workspace_add else R.string.thread_new),
+        title =
+            stringResource(
+                when {
+                    browsing -> R.string.project_directory
+                    createProjectOnly || addingProject -> R.string.workspace_add
+                    else -> R.string.thread_new
+                },
+            ),
     ) {
+        if (browsing && server != null) {
+            DirectoryPicker(
+                server = server,
+                status = state.connectionFor(server.id),
+                actions = actions,
+                initialPath = cwd.text.toString().takeIf { it.startsWith('/') },
+                onChoose = { path ->
+                    cwd.setTextAndPlaceCursorAtEnd(path)
+                    browsing = false
+                },
+                onBack = { browsing = false },
+            )
+            return@ShellDialog
+        }
         if (chooseProject) {
             ProjectPicker(
                 state = state,
@@ -112,13 +147,32 @@ internal fun ProjectSessionDialog(
                     }
                     ArrowPreference(title = stringResource(R.string.server_add), onClick = addServer)
                 }
+                val browse = {
+                    if (server != null) {
+                        browsing = true
+                        if (status == ConnectionStatus.DISCONNECTED) actions.connectServer(server.id)
+                    }
+                }
+                val browseLabel =
+                    stringResource(
+                        if (status == ConnectionStatus.DISCONNECTED) R.string.workspace_connect_browse else R.string.workspace_browse,
+                    )
+                GlassCard(Modifier.fillMaxWidth(), cornerRadius = CardCornerRadius) {
+                    ArrowPreference(
+                        title = browseLabel,
+                        modifier = Modifier.testTag("directory-browse"),
+                        startAction = { ClientIcon(ClientGlyph.FILE, Modifier.padding(end = 12.dp).size(22.dp)) },
+                        onClick = browse,
+                        enabled = server != null && (status == ConnectionStatus.CONNECTED || !state.busy),
+                    )
+                }
                 GlassTextField(
                     state = cwd,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("directory-path"),
                     label = stringResource(R.string.project_directory),
                     lineLimits = TextFieldLineLimits.SingleLine,
                 )
-                val directory = cwd.text.trim().toString()
+                val directory = cwd.text.toString()
                 val existing =
                     state.projects
                         .find {
@@ -194,7 +248,9 @@ private fun ProjectPicker(
             )
         }
         item {
-            ArrowPreference(title = stringResource(R.string.workspace_add), onClick = onAdd)
+            GlassCard(Modifier.fillMaxWidth()) {
+                ArrowPreference(title = stringResource(R.string.workspace_add), onClick = onAdd)
+            }
         }
         if (matches.isEmpty()) {
             item { Text(stringResource(R.string.workspace_no_projects_found), color = MiuixTheme.colorScheme.onSurfaceVariantSummary) }

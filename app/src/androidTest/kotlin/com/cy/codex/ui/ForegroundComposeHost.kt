@@ -38,6 +38,10 @@ class ForegroundComposeHost : ExternalResource() {
         }
     }
 
+    fun pressBack() {
+        instrumentation.runOnMainSync { checkNotNull(host).onBackPressedDispatcher.onBackPressed() }
+    }
+
     override fun after() {
         instrumentation.runOnMainSync { host?.finish() }
     }

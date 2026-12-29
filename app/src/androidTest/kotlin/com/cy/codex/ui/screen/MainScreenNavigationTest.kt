@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -49,10 +50,9 @@ import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.ConversationItem
 import com.cy.codex.state.ProjectWorkspace
 import com.cy.codex.state.RemoteServer
+import com.cy.codex.state.SshAccount
 import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.ForegroundComposeHost
-import com.cy.codex.ui.component.NAVIGATION_LOGO_BRAND_TAG
-import com.cy.codex.ui.component.NAVIGATION_LOGO_SIDEBAR_TAG
 import com.cy.codex.ui.theme.CodexTheme
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
@@ -72,78 +72,115 @@ class MainScreenNavigationTest {
     val host = ForegroundComposeHost()
 
     @Test
-    fun wideWindowCentersTheSameBodyWidthAndOverlaysTheCollapsedMenu() {
+    fun settingsShareOnePageAndKeepTheWorkspaceSidebar() {
         mount(DpSize(1000.dp, 720.dp))
-        compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
+        val menu = compose.onNodeWithTag("workspace-menu")
+        menu.assertIsDisplayed()
         railButton(R.string.nav_settings).performClick()
-        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
-
-        compose.onNodeWithTag("settings-System").performClick()
+        menu.assertIsDisplayed()
         text(R.string.notification_settings).assertIsDisplayed()
-        text(R.string.server_add).assertDoesNotExist()
-        compose.onNodeWithTag("settings-Connections").performClick()
         text(R.string.server_add).assertIsDisplayed()
-        text(R.string.notification_settings).assertDoesNotExist()
-
-        val menu = compose.onNodeWithTag("settings-menu").fetchSemanticsNode().boundsInRoot
         val body = compose.onNodeWithTag("shell-body")
         val before = body.fetchSemanticsNode().boundsInRoot
-        assertTrue("Menu $menu overlaps body $before", before.left >= menu.right - 1f)
+        assertTrue(before.left >= menu.fetchSemanticsNode().boundsInRoot.right - 1f)
         railButton(R.string.nav_collapse_sessions).performClick()
-        compose.onNodeWithTag("settings-menu").assertDoesNotExist()
-        text(R.string.server_add).assertIsDisplayed()
+        menu.assertDoesNotExist()
         val after = body.fetchSemanticsNode().boundsInRoot
         assertEquals(before.width, after.width, 1f)
-        assertTrue("Body did not move toward the center: $before -> $after", after.left < before.left)
+        assertTrue(after.left < before.left)
+        railButton(R.string.nav_expand_sessions).performClick()
         railButton(R.string.nav_settings).performClick()
-        val preview = compose.onNodeWithTag("navigation_preview_surface").fetchSemanticsNode().boundsInRoot
-        assertTrue("Preview $preview should overlap the body $after", preview.right > after.left)
-        assertEquals(after, body.fetchSemanticsNode().boundsInRoot)
+        text(R.string.home_first_project).assertIsDisplayed()
     }
 
     @Test
-    fun connectionEditorRestoresHostnameAfterSwitchingSettingsSections() {
+    fun connectionEditorRestoresHostnameAfterSwitchingPages() {
         mount(DpSize(1000.dp, 720.dp))
         railButton(R.string.nav_settings).performClick()
         text(R.string.server_add).performClick()
         text(R.string.connection_host).performTextInput("build.example.test")
-
-        compose.onNodeWithTag("settings-System").performClick()
-        text(R.string.notification_settings).assertIsDisplayed()
-        compose.onNodeWithTag("settings-Connections").performClick()
+        railButton(R.string.nav_settings).performClick()
+        text(R.string.home_first_project).assertIsDisplayed()
+        railButton(R.string.nav_settings).performClick()
         compose.onNodeWithText("build.example.test").assertIsDisplayed()
     }
 
     @Test
-    fun hoveringCollapsedWideRailOpensAnActionableSettingsMenu() {
-        mount(DpSize(1000.dp, 720.dp))
-        railButton(R.string.nav_collapse_sessions).performClick()
-        selectSettingsByHover()
+    fun firstServerGoesDirectlyToTheEditorAndBackToHome() {
+        mount(DpSize(380.dp, 760.dp))
+        text(R.string.server_add).performClick()
+        text(R.string.servers_description).assertDoesNotExist()
+        text(R.string.connection_host).assertIsDisplayed()
+        host.pressBack()
+        text(R.string.home_first_project).assertIsDisplayed()
+        railButton(R.string.nav_expand_sessions).performClick()
+        text(R.string.thread_new).performClick()
+        text(R.string.servers_description).assertDoesNotExist()
+        text(R.string.connection_host).assertIsDisplayed()
     }
 
     @Test
-    fun hoveringTemporaryCompactRailOpensAnActionableSettingsMenu() {
-        mount(DpSize(360.dp, 700.dp))
-        compose.mainClock.advanceTimeBy(4_000)
-        railButton(R.string.nav_settings).assertDoesNotExist()
-        compose.onNodeWithTag("shell-body").performTouchInput { swipeRight() }
-        selectSettingsByHover()
+    fun savingTheFirstServerContinuesToProjectSelectionAndAllowsRetryAfterAnError() {
+        val account = SshAccount("builder", "Build account")
+        var state by mutableStateOf(ClientState(sshAccounts = listOf(account)))
+        var attempts = 0
+        mount(DpSize(380.dp, 760.dp)) { delegate ->
+            MainScreen(
+                state,
+                object : ClientActions by delegate {
+                    override fun dismissError() {
+                        state = state.copy(error = null)
+                    }
+
+                    override fun saveServer(
+                        id: String?,
+                        name: String,
+                        profile: SshProfile,
+                        password: String,
+                        privateKey: ByteArray?,
+                        passphrase: String,
+                        accountId: String?,
+                        accountLabel: String?,
+                    ) {
+                        assertEquals(account.id, accountId)
+                        attempts++
+                        state =
+                            if (attempts == 1) {
+                                state.copy(error = "Could not save server")
+                            } else {
+                                state.copy(
+                                    servers = listOf(RemoteServer("new", name, profile, account.id)),
+                                    serverSaveRevision = state.serverSaveRevision + 1,
+                                )
+                            }
+                    }
+                },
+            )
+        }
+        text(R.string.server_add).performClick()
+        text(R.string.server_name).performTextInput("Build")
+        text(R.string.connection_host).performTextInput("build.example.test")
+        text(R.string.server_save).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(null, state.error) }
+        compose.onNodeWithText("Could not save server").assertDoesNotExist()
+        text(R.string.server_save).performScrollTo().performClick()
+        compose.onNodeWithTag("directory-browse").assertIsDisplayed()
+        compose.onNodeWithText("Build").assertIsDisplayed()
+        text(R.string.connection_host).assertDoesNotExist()
+        assertEquals(2, attempts)
     }
 
-    private fun selectSettingsByHover() {
-        val menu = compose.onNodeWithTag("settings-menu")
-        menu.assertDoesNotExist()
-        railButton(R.string.nav_settings).performMouseInput { moveTo(center) }
-        menu.assertIsDisplayed()
-        val system = compose.onNodeWithTag("settings-System")
-        system.performMouseInput { moveTo(center) }
-        compose.mainClock.advanceTimeBy(4_000)
-        system.assertIsDisplayed()
-        system.performMouseInput {
-            press()
-            release()
-        }
-        text(R.string.notification_settings).assertIsDisplayed()
+    @Test
+    fun rightSwipeRevealsOnePanelAndBackReturnsToItsButton() {
+        mount(DpSize(360.dp, 700.dp))
+        railButton(R.string.nav_expand_sessions).assertIsDisplayed()
+        railButton(R.string.nav_settings).assertDoesNotExist()
+        compose.onNodeWithTag("shell-body").performTouchInput { swipeRight() }
+        compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
+        railButton(R.string.nav_settings).assertIsDisplayed()
+        host.pressBack()
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        railButton(R.string.nav_expand_sessions).assertIsDisplayed()
     }
 
     @Test
@@ -160,8 +197,8 @@ class MainScreenNavigationTest {
         fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
         val viewport = bounds("shell-body")
         val dock = bounds("navigation_docked_surface")
-        val railBottom = bounds("navigation_rail_surface").bottom
-        assertEquals(railBottom, dock.bottom, 1f)
+        val railBottom = dock.bottom
+        assertTrue(bounds("sidebar-settings").bottom <= dock.bottom)
         assertEquals(dock.bottom, bounds("conversation-composer-card").bottom, 1f)
         val row = bounds("conversation-entry/example")
         val input = bounds("conversation-composer-area")
@@ -171,7 +208,9 @@ class MainScreenNavigationTest {
         assertEquals(viewport.right, bounds("edge-blur-right").right, 1f)
 
         railButton(R.string.nav_collapse_sessions).performClick()
-        compose.onNodeWithTag("navigation_docked_surface").assertDoesNotExist()
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        val collapsed = bounds("navigation_docked_surface")
+        assertEquals(collapsed.width, collapsed.height, 1f)
         assertEquals(viewport, bounds("shell-body"))
         assertEquals(railBottom, bounds("conversation-composer-card").bottom, 1f)
         val expandedInput = bounds("conversation-composer-area")
@@ -191,7 +230,7 @@ class MainScreenNavigationTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
-    fun keyboardRaisesTheFocusedComposerAndKeepsBothSidebarsInPlace() {
+    fun keyboardRaisesTheFocusedComposerAndKeepsTheSidebarInPlace() {
         val statusBar = Insets.of(0, 64, 0, 0)
         val navigationBar = Insets.of(0, 0, 0, 48)
         var keyboardHeight by mutableIntStateOf(0)
@@ -232,7 +271,9 @@ class MainScreenNavigationTest {
         compose.waitUntil(5_000) { editor.fetchSemanticsNode().boundsInRoot.bottom < editorBounds.bottom - 1f }
         assertEquals(railBounds, rail.fetchSemanticsNode().boundsInRoot)
         assertEquals(listBounds, list.fetchSemanticsNode().boundsInRoot)
-        assertEquals(blurBounds, bottomBlur.fetchSemanticsNode().boundsInRoot)
+        val raisedBand = bottomBlur.fetchSemanticsNode().boundsInRoot
+        assertEquals(blurBounds.bottom, raisedBand.bottom, 1f)
+        assertEquals(blurBounds.top - (keyboardHeight - navigationBar.bottom), raisedBand.top, 2f)
         val cardBottomAboveKeyboard = listBounds.bottom - (keyboardHeight - navigationBar.bottom)
         assertEquals(cardBottomAboveKeyboard, card.fetchSemanticsNode().boundsInRoot.bottom, 1f)
         compose.runOnIdle { keyboardHeight = 0 }
@@ -241,40 +282,125 @@ class MainScreenNavigationTest {
     }
 
     @Test
-    fun compactMenuFloatsOverTheBodyAndPinControlsRetraction() {
+    fun compactMenuStaysUntilSelectionAndKeepsTheUnderlyingPageInPlace() {
         mount(DpSize(360.dp, 700.dp))
         val body = compose.onNodeWithTag("shell-body")
         val initial = body.fetchSemanticsNode().boundsInRoot
-        railButton(R.string.nav_settings).performClick()
-        val menu = compose.onNodeWithTag("settings-menu").fetchSemanticsNode().boundsInRoot
-        assertTrue(initial.contains(menu.center))
+        railButton(R.string.nav_expand_sessions).performClick()
+        val menu = compose.onNodeWithTag("workspace-menu").fetchSemanticsNode().boundsInRoot
         val rail = railButton(R.string.nav_settings).fetchSemanticsNode().boundsInRoot
+        assertTrue(initial.contains(menu.center))
         assertTrue(initial.contains(rail.center))
-        assertEquals(initial, body.fetchSemanticsNode().boundsInRoot)
+        assertTrue(menu.contains(rail.center))
         compose.mainClock.advanceTimeBy(5_000)
-        compose.onNodeWithTag("settings-menu").assertIsDisplayed()
+        compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
         railButton(R.string.nav_settings).performClick()
-        compose.onNodeWithTag("settings-menu").assertDoesNotExist()
-        compose.mainClock.advanceTimeBy(5_000)
-        railButton(R.string.nav_settings).assertDoesNotExist()
-        body.performTouchInput { swipeRight() }
-        compose.onNodeWithTag(NAVIGATION_LOGO_BRAND_TAG).assertIsDisplayed()
-        railButton(R.string.nav_pin).performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithTag(NAVIGATION_LOGO_SIDEBAR_TAG).assertIsDisplayed()
-        compose.mainClock.advanceTimeBy(700)
-        compose.onNodeWithTag(NAVIGATION_LOGO_BRAND_TAG).assertIsDisplayed()
-        railButton(R.string.nav_settings).performClick()
-        compose.onNodeWithTag("settings-System").performClick()
-        compose.onNodeWithTag("settings-menu").assertDoesNotExist()
-        text(R.string.notification_settings).assertIsDisplayed()
-        compose.mainClock.advanceTimeBy(5_000)
-        railButton(R.string.nav_unpin).performClick()
-        compose.mainClock.advanceTimeBy(2_000)
-        railButton(R.string.nav_settings).assertIsDisplayed()
-        compose.mainClock.advanceTimeBy(1_500)
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        text(R.string.server_add).assertIsDisplayed()
+        railButton(R.string.nav_expand_sessions).performClick()
+        compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
+        railButton(R.string.nav_collapse_sessions).performClick()
         railButton(R.string.nav_settings).assertDoesNotExist()
         assertEquals(initial, body.fetchSemanticsNode().boundsInRoot)
+        host.pressBack()
+        text(R.string.home_first_project).assertIsDisplayed()
+    }
+
+    @Test
+    fun compactThreadSelectionClosesNavigationWithoutMovingOrCoveringTheNewConversation() {
+        val server = RemoteServer("server", "Work", SshProfile(host = "work", username = ""))
+        val project = ProjectWorkspace("project", server.id, "Demo", "/work")
+        val first = ThreadSummary("a", "One", "", project.cwd, "idle", server.id)
+        val second = first.copy(id = "b", title = "Two")
+        var state by mutableStateOf(
+            ClientState(
+                servers = listOf(server),
+                projects = listOf(project),
+                selectedProjectId = project.id,
+                activeServerId = server.id,
+                selectedThreadId = first.id,
+                connection = ConnectionStatus.CONNECTED,
+                threads = listOf(first, second),
+                items = listOf(ConversationItem("first", "turn", "agentMessage", "First response")),
+            ),
+        )
+        mount(DpSize(352.dp, 720.dp)) { delegate ->
+            val actions =
+                object : ClientActions by delegate {
+                    override fun selectProjectThread(
+                        projectId: String,
+                        threadId: String,
+                    ) {
+                        state =
+                            state.copy(
+                                selectedThreadId = threadId,
+                                items = listOf(ConversationItem("next", "turn", "agentMessage", "Second response")),
+                            )
+                    }
+                }
+            MainScreen(state, actions)
+        }
+        val composer = compose.onNodeWithTag("conversation-composer-card")
+        val start = composer.fetchSemanticsNode().boundsInRoot
+        railButton(R.string.nav_expand_sessions).performClick()
+        compose.onNodeWithTag("project-chat/server/b").performClick()
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        compose.onNodeWithTag("conversation-entry/next").assertIsDisplayed()
+        compose.onNodeWithTag("conversation-entry/first").assertDoesNotExist()
+        assertEquals(start, composer.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun compactTransitionCanReverseAndResizeWithALongTitleAndDraft() {
+        val app = instrumentation.targetContext.applicationContext as CodexApplication
+        val server = RemoteServer("server", "Dev", SshProfile(host = "work", username = ""))
+        val project = ProjectWorkspace("p", server.id, "Workspace", "/work")
+        val title = "长标题里的不同元素需要在手机分屏和宽屏之间保持正确的显示位置".repeat(3)
+        val thread = ThreadSummary("thread", title, "", project.cwd, "idle", server.id)
+        val state =
+            ClientState(
+                servers = listOf(server),
+                projects = listOf(project),
+                threads = listOf(thread),
+                activeServerId = server.id,
+                selectedProjectId = project.id,
+                selectedThreadId = thread.id,
+                connection = ConnectionStatus.CONNECTED,
+                draft = "Keep this draft",
+                items = List(32) { ConversationItem("m$it", "turn", "agentMessage", "Message $it") },
+            )
+        var size by mutableStateOf(DpSize(360.dp, 720.dp))
+        host.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
+                CodexTheme(dynamicColor = false) { Scaffold { MainScreen(state, app.session) } }
+            }
+        }
+        val expand = railButton(R.string.nav_expand_sessions)
+        val collapse = railButton(R.string.nav_collapse_sessions)
+        val header = compose.onNodeWithTag("conversation-header")
+        val start = header.fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        try {
+            expand.performClick()
+            compose.mainClock.advanceTimeBy(80)
+            collapse.performClick()
+            compose.mainClock.advanceTimeBy(72)
+            expand.performClick()
+            compose.mainClock.advanceTimeBy(500)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithTag("project-chat/server/thread").assertIsSelected()
+        compose.runOnIdle { size = DpSize(1024.dp, 720.dp) }
+        compose.onNodeWithTag("navigation_docked_surface").assertIsDisplayed()
+        compose.onNodeWithText("Keep this draft").assertIsDisplayed()
+        compose.onNodeWithTag("conversation-entry/m31").assertIsDisplayed()
+        compose.runOnIdle { size = DpSize(360.dp, 720.dp) }
+        compose.onNodeWithTag("workspace-menu").assertDoesNotExist()
+        assertEquals(start, header.fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithText(title).assertIsDisplayed()
+        compose.onNodeWithText("Keep this draft").assertIsDisplayed()
     }
 
     @Test
@@ -322,7 +448,11 @@ class MainScreenNavigationTest {
         compose.onNodeWithTag("project-chat/Lab/main").performClick()
         assertEquals("Lab", selectedProject)
 
-        val menu = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("workspace-menu")))
+        val menu = compose.onNodeWithTag("sidebar-scroll")
+        val settings = compose.onNodeWithTag("sidebar-settings")
+        val new = compose.onNodeWithTag("sidebar-new")
+        val bottom = settings.fetchSemanticsNode().boundsInRoot
+        val top = new.fetchSemanticsNode().boundsInRoot
         menu.performScrollToKey("recent:Lab/main")
         compose
             .onNodeWithTag("recent-chat/Lab/main")
@@ -334,7 +464,16 @@ class MainScreenNavigationTest {
         menu.performScrollToKey("recent:${last.serverId}/${last.id}")
         val lastRow = compose.onNodeWithTag("recent-chat/${last.serverId}/${last.id}").fetchSemanticsNode().boundsInRoot
         val card = compose.onNodeWithTag("navigation_docked_surface").fetchSemanticsNode().boundsInRoot
-        assertEquals(card.bottom, lastRow.bottom, 1f)
+        assertEquals(bottom, settings.fetchSemanticsNode().boundsInRoot)
+        assertEquals(top, new.fetchSemanticsNode().boundsInRoot)
+        assertEquals(bottom.top, menu.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        assertEquals(top.bottom, menu.fetchSemanticsNode().boundsInRoot.top, 1f)
+        assertTrue(lastRow.bottom <= bottom.top)
+        assertTrue(lastRow.height > 0f)
+        val inset = lastRow.left - card.left
+        assertTrue(inset > 0f)
+        assertEquals(inset, card.right - lastRow.right, 1f)
+        assertTrue(bottom.top - lastRow.bottom <= inset + 1f)
     }
 
     @Test
@@ -381,9 +520,9 @@ class MainScreenNavigationTest {
         compose.onNodeWithTag("conversation-entry/first").assertDoesNotExist()
 
         railButton(R.string.nav_settings).performClick()
-        compose.onNodeWithTag("settings-menu").assertIsDisplayed()
+        compose.onNodeWithTag("workspace-menu").assertIsDisplayed()
         compose.onNodeWithTag("conversation-timeline").assertDoesNotExist()
-        railButton(R.string.nav_threads).performClick()
+        railButton(R.string.nav_settings).performClick()
         row(second).assertIsSelected()
         compose.onNodeWithTag("conversation-entry/second").assertIsDisplayed()
 
@@ -459,9 +598,11 @@ class MainScreenNavigationTest {
         assertEquals(current, state.threads.single { it.serverId == current.serverId })
 
         railButton(R.string.nav_collapse_sessions).performClick()
-        railButton(R.string.nav_threads).performMouseInput { moveTo(center) }
+        railButton(R.string.nav_expand_sessions).performClick()
         val menu = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("workspace-menu")))
         menu.performScrollToKey("recent:${target.serverId}/${target.id}")
+        val fixed = compose.onNodeWithTag("sidebar-settings").fetchSemanticsNode().boundsInRoot
+        assertEquals(fixed.top, menu.fetchSemanticsNode().boundsInRoot.bottom, 1f)
         compose.onNodeWithTag("recent-chat/${target.serverId}/${target.id}").performMouseInput { rightClick() }
         action(R.string.conversation_archive).performMouseInput { moveTo(center) }
         compose.mainClock.advanceTimeBy(1_000)

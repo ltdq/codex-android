@@ -1,10 +1,15 @@
 package com.cy.codex.ui.styles
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -38,6 +43,36 @@ class ScreenEdgeBlurTest {
     @get:Rule val host = ForegroundComposeHost()
 
     @Test
+    fun sidebarBlursTransparentRowsWithoutBlackHalosOrCoveringTheGlass() {
+        host.setContent {
+            CodexTheme(darkTheme = false, dynamicColor = false) {
+                val backdrop = rememberSidebarBackdrop()
+                val list = rememberLazyListState()
+                Box(Modifier.size(200.dp).background(Color.Cyan).testTag("sidebar-sample")) {
+                    LazyColumn(state = list, modifier = Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+                        items(4) {
+                            Canvas(Modifier.fillMaxWidth().height(100.dp)) {
+                                val stripe = 2.dp.toPx()
+                                var x = 0f
+                                while (x < size.width / 2) {
+                                    drawRect(Color.Black, Offset(x, 0f), Size(stripe, size.height))
+                                    x += stripe * 2
+                                }
+                            }
+                        }
+                    }
+                    SidebarScrollFades(backdrop, list)
+                }
+            }
+        }
+        val pixels = compose.onNodeWithTag("sidebar-sample").captureToImage().toPixelMap()
+        val edge = pixels.height - with(compose.density) { 4.dp.roundToPx() }
+        val values = (pixels.width / 8 until pixels.width * 3 / 8).map { pixels[it, edge].green }
+        assertTrue("Expected blurred stripes, got ${values.min()}..${values.max()}", values.min() > .2f && values.max() < .8f)
+        assertTrue("The sampling base leaked into the clear area", pixels[pixels.width * 3 / 4, pixels.height / 2].red < .05f)
+    }
+
+    @Test
     fun conversationBlurFadesBelowTheTitleBeforeTheFirstReadingLine() {
         host.setContent {
             CodexTheme(dynamicColor = false) {
@@ -46,7 +81,6 @@ class ScreenEdgeBlurTest {
                     footerVisibility = { 0f },
                     header = { Spacer(Modifier.weight(1f)) },
                     notices = {},
-                    menu = {},
                 ) { _, _ ->
                     Canvas(Modifier.fillMaxSize()) {
                         drawRect(Color.White)

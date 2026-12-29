@@ -96,7 +96,10 @@ internal class ConnectionStore(
         ).let { restoreThread(it, thread) }
     }
 
-    fun restoreThread(state: ClientState, threadId: String?): ClientState {
+    fun restoreThread(
+        state: ClientState,
+        threadId: String?,
+    ): ClientState {
         val server = state.activeServerId
         if (threadId == null) return state.copy(selectedThreadId = null, draft = "", planMode = null, plan = null, goal = null)
         val key = "$server/$threadId"
@@ -104,16 +107,29 @@ internal class ConnectionStore(
             selectedThreadId = threadId,
             planMode = null,
             draft = draft(server, threadId),
-            plan = preferences.getString("plan/$key", null)?.let { Json.decodeFromString<TurnPlan>(it) },
+            plan = plan(server, threadId),
             goal = preferences.getString("goal/$key", null)?.let { (Json.parseToJsonElement(it) as JsonObject).threadGoal() },
         )
     }
 
-    fun savePlan(server: String, thread: String, plan: TurnPlan?) {
+    fun plan(
+        server: String?,
+        thread: String,
+    ): TurnPlan? = preferences.getString("plan/$server/$thread", null)?.let { Json.decodeFromString<TurnPlan>(it) }
+
+    fun savePlan(
+        server: String,
+        thread: String,
+        plan: TurnPlan?,
+    ) {
         preferences.edit { putString("plan/$server/$thread", plan?.let { Json.encodeToString(it) }) }
     }
 
-    fun saveGoal(server: String, thread: String, goal: JsonObject?) {
+    fun saveGoal(
+        server: String,
+        thread: String,
+        goal: JsonObject?,
+    ) {
         preferences.edit { putString("goal/$server/$thread", goal?.toString()) }
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,14 +27,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -43,27 +44,29 @@ import com.cy.codex.R
 import com.cy.codex.state.ThreadSummary
 import com.cy.codex.ui.component.ClientGlyph
 import com.cy.codex.ui.component.ClientIcon
-import com.cy.codex.ui.styles.CardCornerRadius
-import com.cy.codex.ui.styles.LocalConversationLayout
+import com.cy.codex.ui.styles.LocalWorkspaceViewport
 import com.cy.codex.ui.styles.NavigationOverlay
+import com.cy.codex.ui.styles.PanelShadow
 import com.cy.codex.ui.styles.ScreenEdgeBlur
+import com.cy.codex.ui.styles.WorkspaceElement
+import com.cy.codex.ui.styles.glassStyle
 import com.cy.codex.ui.styles.shellSurfaceTones
 import com.cy.codex.ui.styles.shellWindowInsets
+import com.cy.codex.ui.styles.workspaceElement
+import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
-import top.yukonga.miuix.kmp.glass.GlassTransformPopup
 import top.yukonga.miuix.kmp.glass.glassPopupAnchor
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
-import top.yukonga.miuix.kmp.material.GlassDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @Composable
@@ -71,7 +74,7 @@ internal fun ConversationFrame(
     modifier: Modifier = Modifier,
     footerVisibility: () -> Float,
     header: @Composable RowScope.(Backdrop) -> Unit,
-    menu: @Composable (dismiss: () -> Unit) -> Unit,
+    menu: @Composable () -> List<DropdownEntry> = { emptyList() },
     notices: @Composable () -> Unit,
     footer: @Composable (Backdrop) -> Unit = {},
     aboveFooter: @Composable (Backdrop) -> Unit = {},
@@ -79,43 +82,50 @@ internal fun ConversationFrame(
 ) {
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     val anchor = rememberGlassPopupAnchor()
-    val glass = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f)
-    val menuLabel = stringResource(R.string.agent_switch)
+    val glass = glassStyle
+    val menuLabel = stringResource(R.string.conversation_menu)
     val background = shellSurfaceTones().background
     val timelineBackdrop = rememberLayerBackdrop(backgroundColor = background)
     val controlsBackdrop = rememberLayerBackdrop(backgroundColor = background)
     val density = LocalDensity.current
-    var headerPixels by remember { mutableIntStateOf(0) }
     var topPixels by remember { mutableIntStateOf(0) }
     var footerStackPixels by remember { mutableIntStateOf(0) }
     var bottomPixels by remember { mutableIntStateOf(0) }
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val layout = LocalConversationLayout.current
+        val layout = LocalWorkspaceViewport.current
         val controls = Modifier.padding(start = layout.start, end = layout.end)
         val top = with(density) { topPixels.toDp() }
         val bottom = with(density) { bottomPixels.toDp() }
-        val headerHeight = with(density) { headerPixels.toDp() }
-        val edgeHeight = (headerHeight + GlassTopAppBarDefaults.BandOverhang).coerceAtMost(maxHeight / 2)
+        val visibility = footerVisibility()
+        val overhang = GlassTopAppBarDefaults.ProgressiveBlurOverhang
+        val topBand = (top + overhang).coerceAtMost(maxHeight / 2)
         val sideWidth = 16.dp.coerceAtMost(maxWidth / 8)
         val systemBottom = shellWindowInsets.asPaddingValues().calculateBottomPadding()
 
-        fun readingPadding(bottomObstruction: Dp) =
-            PaddingValues(
-                start = layout.start,
-                end = layout.end,
-                top = maxOf(top, edgeHeight) + 8.dp,
-                bottom = maxOf(bottomObstruction, edgeHeight, systemBottom) + 8.dp,
-            )
-        // Each layer samples only what is behind it: opaque timeline, blurred edges, then glass controls.
+        val agentBand = (systemBottom + overhang).coerceAtMost(maxHeight / 2)
+        val composerBand = (bottom + overhang).coerceIn(agentBand, maxHeight / 2)
+
+        fun readingPadding(
+            bottomObstruction: Dp,
+            band: Dp,
+        ) = PaddingValues(
+            start = layout.start,
+            end = layout.end,
+            top = maxOf(top, topBand) + 8.dp,
+            bottom = maxOf(bottomObstruction, band) + 8.dp,
+        )
+        // Each layer samples only what is behind it: timeline, blurred edges, then glass controls.
         Box(Modifier.fillMaxSize().layerBackdrop(controlsBackdrop)) {
-            Box(Modifier.matchParentSize().layerBackdrop(timelineBackdrop).background(background), contentAlignment = Alignment.Center) {
-                timeline(readingPadding(bottom), readingPadding(0.dp))
+            Box(Modifier.matchParentSize().layerBackdrop(timelineBackdrop), contentAlignment = Alignment.Center) {
+                timeline(readingPadding(bottom, composerBand), readingPadding(systemBottom, agentBand))
             }
             ScreenEdgeBlur(
                 timelineBackdrop,
-                height = edgeHeight,
+                height = topBand,
+                bottomHeight =
+                    androidx.compose.ui.unit
+                        .lerp(agentBand, composerBand, visibility),
                 sideWidth = sideWidth,
-                verticalFadeLength = GlassTopAppBarDefaults.ProgressiveBlurRadius,
             )
         }
         Column(
@@ -131,10 +141,9 @@ internal fun ConversationFrame(
                 Modifier
                     .fillMaxWidth()
                     .testTag("conversation-header")
-                    .onSizeChanged { headerPixels = it.height }
                     .windowInsetsPadding(shellWindowInsets.only(WindowInsetsSides.Top))
-                    .padding(start = 4.dp, top = 8.dp, end = 4.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.Top,
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 header(controlsBackdrop)
@@ -143,17 +152,20 @@ internal fun ConversationFrame(
                     size = GlassTopAppBarDefaults.ButtonSize,
                     backdrop = controlsBackdrop,
                     style = glass,
+                    shadow = null,
                     modifier =
                         Modifier
                             .glassPopupAnchor(anchor, cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2, floating = true)
-                            .semantics { contentDescription = menuLabel },
+                            .semantics {
+                                contentDescription = menuLabel
+                                role = Role.DropdownList
+                            },
                 ) {
                     AgentMenuIcon(Modifier.glassPopupAnchorContent(anchor))
                 }
             }
             notices()
         }
-        val visibility = footerVisibility()
         if (visibility > 0f) {
             Column(
                 Modifier
@@ -175,55 +187,49 @@ internal fun ConversationFrame(
             }
         }
         NavigationOverlay(controlsBackdrop) { scene ->
-            GlassTransformPopup(
+            GlassIconDropdownMenu(
                 show = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 anchor = anchor,
-                cornerRadius = CardCornerRadius,
-                visuals = GlassPopupDefaults.visuals(style = glass),
+                entries = menu(),
+                collapseOnSelection = true,
+                visuals = GlassPopupDefaults.visuals(style = glass, shadow = PanelShadow),
                 backdrop = scene,
                 anchorContent = { AgentMenuIcon() },
-            ) { menu { menuOpen = false } }
-        }
-    }
-}
-
-@Composable
-private fun AgentMenuIcon(modifier: Modifier = Modifier) {
-    ClientIcon(ClientGlyph.AGENT_LIST, Modifier.size(28.dp).then(modifier), color = MiuixTheme.colorScheme.onSurface)
-}
-
-@Composable
-internal fun PagedConversationTitle(
-    position: Float,
-    mainTitle: String,
-    mainSubtitle: String,
-    agents: List<ThreadSummary>,
-    modifier: Modifier,
-) {
-    val first = floor(position).toInt()
-    Box(modifier.testTag("conversation-title"), contentAlignment = Alignment.CenterStart) {
-        for (page in first..first + 1) {
-            val distance = abs(page - position).coerceIn(0f, 1f)
-            if (page !in 0..agents.size || distance >= 1f) continue
-            val agent = agents.getOrNull(page - 1)
-            ConversationTitle(
-                title = agent?.displayName() ?: mainTitle,
-                subtitle = agent?.let { statusLabel(it.status) } ?: mainSubtitle,
-                modifier = Modifier.graphicsLayer { alpha = 1f - distance }.blur(8.dp * distance),
             )
         }
     }
 }
 
 @Composable
-private fun ConversationTitle(
-    title: String,
-    subtitle: String,
+private fun AgentMenuIcon(modifier: Modifier = Modifier) {
+    ClientIcon(ClientGlyph.MORE, Modifier.size(24.dp).then(modifier), color = MiuixTheme.colorScheme.onSurface)
+}
+
+@Composable
+internal fun PagedConversationTitle(
+    pager: PagerState,
+    mainTitle: String,
+    titleKey: WorkspaceElement.ThreadTitle?,
+    mainSubtitle: String,
+    agents: List<ThreadSummary>,
     modifier: Modifier,
 ) {
-    Column(modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-        Text(title, style = MiuixTheme.textStyles.title4, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val agent = agents.getOrNull(pager.currentPage - 1)
+    val subtitle = agent?.let { statusLabel(it.status) } ?: mainSubtitle
+    Column(
+        modifier
+            .testTag("conversation-title")
+            .padding(horizontal = 8.dp)
+            .graphicsLayer { alpha = 1f - abs(pager.currentPageOffsetFraction) * .5f },
+    ) {
+        Text(
+            agent?.displayName() ?: mainTitle,
+            modifier = Modifier.workspaceElement(if (agent == null) titleKey else null, inMenu = false),
+            style = MiuixTheme.textStyles.title4,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (subtitle.isNotBlank()) {
             Text(
                 subtitle,

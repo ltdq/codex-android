@@ -24,6 +24,7 @@ import com.cy.codex.remote.SshCredentials
 import com.cy.codex.remote.SshProfile
 import com.cy.codex.remote.SshTransport
 import com.cy.codex.remote.WebSocketConnection
+import com.cy.codex.remote.serverDnsFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +47,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.net.UnknownHostException
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
 class CodexSession internal constructor(
     private val application: CodexApplication,
-    connectTransport: suspend (SshProfile, SshCredentials) -> WebSocketConnection = SshTransport::connect,
+    connectTransport: suspend (SshProfile, SshCredentials) -> WebSocketConnection = { profile, credentials ->
+        SshTransport.connect(application, profile, credentials)
+    },
     private val prepareConnection: suspend () -> Unit = {
         SessionService.start(application)
         application.localNetworkPermission.beforeFirstConnection()
@@ -77,7 +81,9 @@ class CodexSession internal constructor(
     private var retryCount = 0
     private var cursor: String? = null
     private var historyCursor: String? = null
+    private var modelProvider: String? = null
     private val reducer = ConversationReducer()
+    private val agentActivityTypes = setOf("collabAgentToolCall", "subAgentActivity")
     private val requests = mutableMapOf<String, RpcEvent.ServerRequest>()
     private var hydratingThread: String? = null
     private val deferredNotifications = ArrayList<Pair<String, JsonObject>>()
@@ -139,9 +145,10 @@ class CodexSession internal constructor(
             mutableState.update { state ->
                 state.copy(
                     sshAccounts = state.sshAccounts.map { if (it.id == account.id) it.copy(legacyUsername = null) else it },
-                    servers = state.servers.map {
-                        if (it.accountId == account.id) it.copy(profile = it.profile.copy(username = "")) else it
-                    },
+                    servers =
+                        state.servers.map {
+                            if (it.accountId == account.id) it.copy(profile = it.profile.copy(username = "")) else it
+                        },
                 )
             }
             store.saveCatalog(state.value)
@@ -187,9 +194,10 @@ class CodexSession internal constructor(
         val account = state.value.sshAccounts.first { it.id == id }
         val identity = unlock(account)
         val servers = state.value.servers.filter { it.accountId == id }
-        val hosts = withContext(Dispatchers.IO) {
-            servers.map { it.profile.address to store.knownHost(it.profile) }.distinct()
-        }
+        val hosts =
+            withContext(Dispatchers.IO) {
+                servers.map { it.profile.address to store.knownHost(it.profile) }.distinct()
+            }
         identity.credentials.privateKey?.fill(0)
         return SshAccountDetails(identity.username, identity.credentials.privateKey != null, hosts)
     }
@@ -214,25 +222,33 @@ class CodexSession internal constructor(
     ): RemoteServer {
         val previous = state.value.servers.find { it.id == id }
         val supplied = password.isNotEmpty() || privateKey != null
-        val account = if (supplied) {
-            require(name.isNotBlank() && profile.isValid) { message(R.string.client_invalid_profile) }
-            newAccount(accountLabel ?: name, profile.username, SshCredentials(password, privateKey, passphrase))
-        } else {
-            val saved = state.value.sshAccounts.firstOrNull { it.id == (accountId ?: previous?.accountId) }
-                ?: error(message(R.string.client_credentials_required))
-            val identity = unlock(saved)
-            identity.credentials.privateKey?.fill(0)
-            require(name.isNotBlank() && profile.copy(username = identity.username).isValid) { message(R.string.client_invalid_profile) }
-            saved
-        }
-        val server = RemoteServer(
-            id ?: UUID.randomUUID().toString(),
-            name.trim(),
-            profile.copy(username = "", fingerprint = ""),
-            account.id,
-        )
-        val endpointChanged = previous != null && (previous.profile.copy(username = "", fingerprint = "") != server.profile ||
-            previous.accountId != account.id)
+        val account =
+            if (supplied) {
+                require(name.isNotBlank() && profile.isValid) { message(R.string.client_invalid_profile) }
+                newAccount(accountLabel ?: name, profile.username, SshCredentials(password, privateKey, passphrase))
+            } else {
+                val saved =
+                    state.value.sshAccounts.firstOrNull { it.id == (accountId ?: previous?.accountId) }
+                        ?: error(message(R.string.client_credentials_required))
+                val identity = unlock(saved)
+                identity.credentials.privateKey?.fill(0)
+                require(name.isNotBlank() && profile.copy(username = identity.username).isValid) {
+                    message(R.string.client_invalid_profile)
+                }
+                saved
+            }
+        val server =
+            RemoteServer(
+                id ?: UUID.randomUUID().toString(),
+                name.trim(),
+                profile.copy(username = "", fingerprint = ""),
+                account.id,
+            )
+        val endpointChanged =
+            previous != null && (
+                previous.profile.copy(username = "", fingerprint = "") != server.profile ||
+                    previous.accountId != account.id
+            )
         if (endpointChanged) disconnectServer(server.id)
         if (state.value.activeServerId == server.id && endpointChanged) {
             clearConversation()
@@ -301,6 +317,26 @@ class CodexSession internal constructor(
         if (startThread) activate(project, ProjectAction.CreateThread)
     }
 
+    override suspend fun readDirectory(
+        serverId: String,
+        path: String?,
+    ): RemoteDirectory {
+        val link = links[serverId] ?: throw IOException(message(R.string.client_disconnected))
+        val directory = path ?: "/home/${link.identity.username}"
+        require(directory.startsWith('/') && '\u0000' !in directory) { message(R.string.client_absolute_cwd) }
+        val result = link.client.request("fs/readDirectory", buildJsonObject { put("path", directory) }) as JsonObject
+        return withContext(Dispatchers.Default) {
+            val folders =
+                result
+                    .array("entries")
+                    .mapNotNull { entry ->
+                        val row = entry as JsonObject
+                        row.optional("fileName")?.takeIf { row.string("isDirectory") == "true" }
+                    }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            RemoteDirectory(directory, folders)
+        }
+    }
+
     override fun openProject(id: String) {
         state.value.projects
             .find { it.id == id }
@@ -315,6 +351,12 @@ class CodexSession internal constructor(
         if (state.value.threads.none {
                 it.serverId == project.serverId && it.cwd == project.cwd && it.id == threadId
             }
+        ) {
+            return
+        }
+        val current = state.value
+        if (current.activeServerId == project.serverId && current.selectedThreadId == threadId &&
+            current.connection == ConnectionStatus.CONNECTED && !current.resumeFailed
         ) {
             return
         }
@@ -363,7 +405,7 @@ class CodexSession internal constructor(
             return
         }
         if (current.activeServerId == server.id && current.connection == ConnectionStatus.CONNECTED && !current.restoring) {
-            if (state.value.selectedProjectId != project?.id) clearConversation()
+            if (current.selectedProjectId != project?.id && action !is ProjectAction.Resume) clearConversation()
             mutableState.update { it.copy(selectedProjectId = project?.id, cwd = project?.cwd.orEmpty()) }
             store.saveCatalog(state.value)
             operation { runProjectAction(it, action) }
@@ -421,28 +463,33 @@ class CodexSession internal constructor(
         }
     }
 
-    private fun clearConversation() {
+    private fun resetHistory() {
         publishJob?.cancel()
         reducer.clear()
         closedTurns.clear()
         historyCursor = null
-        hydratingThread = null
-        deferredNotifications.clear()
+    }
+
+    private fun selectLocalThread(id: String?) {
+        resetHistory()
         mutableState.update {
-            it.copy(
-                selectedThreadId = null,
-                plan = null,
-                goal = null,
+            store.restoreThread(it, id).copy(
                 items = emptyList(),
                 activeTurnId = null,
                 executionStatus = "",
                 hasOlder = false,
-                draft = "",
-                planMode = null,
                 selectedModel = null,
                 selectedEffort = null,
+                resumeFailed = false,
             )
         }
+    }
+
+    private fun clearConversation() {
+        modelProvider = null
+        hydratingThread = null
+        deferredNotifications.clear()
+        selectLocalThread(null)
     }
 
     override fun connect(
@@ -460,17 +507,19 @@ class CodexSession internal constructor(
             mutableState.update { it.copy(busy = true, error = null) }
             try {
                 require(cwd.isBlank() || cwd.startsWith('/')) { message(R.string.client_absolute_cwd) }
-                val existing = state.value.servers.firstOrNull { candidate ->
-                    if (!candidate.profile.host.equals(profile.host, ignoreCase = true) || candidate.profile.port != profile.port) {
-                        return@firstOrNull false
+                val existing =
+                    state.value.servers.firstOrNull { candidate ->
+                        if (!candidate.profile.host.equals(profile.host, ignoreCase = true) || candidate.profile.port != profile.port) {
+                            return@firstOrNull false
+                        }
+                        val account = state.value.sshAccounts.first { it.id == candidate.accountId }
+                        val username =
+                            account.legacyUsername ?: unlock(account).let { login ->
+                                login.credentials.privateKey?.fill(0)
+                                login.username
+                            }
+                        username == profile.username
                     }
-                    val account = state.value.sshAccounts.first { it.id == candidate.accountId }
-                    val username = account.legacyUsername ?: unlock(account).let { login ->
-                        login.credentials.privateKey?.fill(0)
-                        login.username
-                    }
-                    username == profile.username
-                }
                 val server =
                     saveServerProfile(
                         existing?.id,
@@ -534,15 +583,16 @@ class CodexSession internal constructor(
                     previousStartup?.join()
                     if (retryCount == 0) prepareConnection()
                     val existing = links[serverId]
-                    val login = try {
-                        identity ?: existing?.identity?.copyForConnection()
-                            ?: unlock(state.value.sshAccounts.first { it.id == server.accountId })
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        warmStartupServers(server.accountId, null)
-                        throw error
-                    }
+                    val login =
+                        try {
+                            identity ?: existing?.identity?.copyForConnection()
+                                ?: unlock(state.value.sshAccounts.first { it.id == server.accountId })
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            warmStartupServers(server.accountId, null)
+                            throw error
+                        }
                     identity = login
                     warmStartupServers(server.accountId, login)
                     val link = existing ?: links.open(server, login)
@@ -587,7 +637,13 @@ class CodexSession internal constructor(
                             it.copy(
                                 connection = ConnectionStatus.VERIFYING_HOST,
                                 busy = false,
-                                hostChallenge = HostChallenge(challenge.host, challenge.fingerprint, challenge.changed, challenge.previousFingerprint),
+                                hostChallenge =
+                                    HostChallenge(
+                                        challenge.host,
+                                        challenge.fingerprint,
+                                        challenge.changed,
+                                        challenge.previousFingerprint,
+                                    ),
                             )
                         }
                     }
@@ -613,7 +669,12 @@ class CodexSession internal constructor(
                                     approvals = emptyList(),
                                     busy = false,
                                     restoring = false,
-                                    error = error.message ?: error.javaClass.simpleName,
+                                    error =
+                                        if (error is UnknownHostException) {
+                                            application.serverDnsFailure(server.profile.host)
+                                        } else {
+                                            error.message ?: error.javaClass.simpleName
+                                        },
                                 )
                         }
                     }
@@ -637,42 +698,51 @@ class CodexSession internal constructor(
         accountId: String,
         login: SshIdentity?,
     ) {
-        val groups = state.value.servers.filter { it.id in startupServers && it.id != state.value.activeServerId }
-            .sortedBy { it.accountId != accountId }.groupBy { it.accountId }
+        val groups =
+            state.value.servers
+                .filter { it.id in startupServers && it.id != state.value.activeServerId }
+                .sortedBy { it.accountId != accountId }
+                .groupBy { it.accountId }
         if (groups.isEmpty()) return
         val sharedLogin = if (accountId in groups) login?.copyForConnection() else null
-        startupJob = scope.launch {
-            for ((owner, servers) in groups) {
-                if (owner == accountId && sharedLogin == null) continue
-                warmAccountServers(owner, servers, sharedLogin.takeIf { owner == accountId })
+        startupJob =
+            scope.launch {
+                for ((owner, servers) in groups) {
+                    if (owner == accountId && sharedLogin == null) continue
+                    warmAccountServers(owner, servers, sharedLogin.takeIf { owner == accountId })
+                }
             }
-        }
     }
 
-    private suspend fun warmAccountServers(accountId: String, servers: List<RemoteServer>, initialLogin: SshIdentity?) = coroutineScope {
+    private suspend fun warmAccountServers(
+        accountId: String,
+        servers: List<RemoteServer>,
+        initialLogin: SshIdentity?,
+    ) = coroutineScope {
         var login = initialLogin
         try {
             for (server in servers) {
                 if (server.id !in startupServers) continue
-                val job = launch {
-                    setBackgroundStatus(server.id, ConnectionStatus.CONNECTING)
-                    try {
-                        val authorized = login ?: unlock(state.value.sshAccounts.first { it.id == accountId }).also { login = it }
-                        val link = links[server.id] ?: links.open(server, authorized)
-                        setBackgroundStatus(server.id, ConnectionStatus.CONNECTED)
-                        val page = threadListPage(link.client, null)
-                        val threads = page.array("data").filterIsInstance<JsonObject>().map { scopedSummary(it, server.id) }
-                        mutableState.update { it.copy(threads = mergeThreads(it.threads, threads, server.id, append = false)) }
-                        saveThreads()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // A declined biometric prompt applies to every host sharing that account.
-                        if (login == null) servers.forEach { startupServers.remove(it.id) }
-                    } finally {
-                        if (links[server.id] == null) setBackgroundStatus(server.id, ConnectionStatus.DISCONNECTED)
+                val job =
+                    launch {
+                        setBackgroundStatus(server.id, ConnectionStatus.CONNECTING)
+                        try {
+                            val authorized = login ?: unlock(state.value.sshAccounts.first { it.id == accountId }).also { login = it }
+                            val link = links[server.id] ?: links.open(server, authorized)
+                            setBackgroundStatus(server.id, ConnectionStatus.CONNECTED)
+                            val page = threadListPage(link.client, null)
+                            val threads = page.array("data").filterIsInstance<JsonObject>().map { scopedSummary(it, server.id) }
+                            mutableState.update { it.copy(threads = mergeThreads(it.threads, threads, server.id, append = false)) }
+                            saveThreads()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // A declined biometric prompt applies to every host sharing that account.
+                            if (login == null) servers.forEach { startupServers.remove(it.id) }
+                        } finally {
+                            if (links[server.id] == null) setBackgroundStatus(server.id, ConnectionStatus.DISCONNECTED)
+                        }
                     }
-                }
                 warming[server.id] = job
                 try {
                     job.join()
@@ -696,7 +766,10 @@ class CodexSession internal constructor(
             return
         }
         when (event) {
-            is RpcEvent.Disconnected -> setBackgroundStatus(serverId, ConnectionStatus.DISCONNECTED)
+            is RpcEvent.Disconnected -> {
+                setBackgroundStatus(serverId, ConnectionStatus.DISCONNECTED)
+            }
+
             is RpcEvent.ServerRequest -> {
                 if (event.method == "currentTime/read") {
                     link.client.respond(event.id, buildJsonObject { put("currentTimeAt", System.currentTimeMillis() / 1000) })
@@ -704,13 +777,16 @@ class CodexSession internal constructor(
                     link.pendingRequests[event.id.toString()] = event
                 }
             }
+
             is RpcEvent.Notification -> {
                 updateThreadSummary(serverId, event.method, event.params)
                 if (event.method == "serverRequest/resolved") link.pendingRequests.remove(event.params["requestId"].toString())
                 if (event.method == "turn/completed") {
                     val threadId = event.params.string("threadId")
                     val turnId = event.params.obj("turn").string("id")
-                    link.pendingRequests.entries.removeAll { it.value.params.string("threadId") == threadId && it.value.params.string("turnId") == turnId }
+                    link.pendingRequests.entries.removeAll {
+                        it.value.params.string("threadId") == threadId && it.value.params.string("turnId") == turnId
+                    }
                 }
             }
         }
@@ -730,7 +806,14 @@ class CodexSession internal constructor(
         }
     }
 
+    private fun selectProvider(provider: String?) {
+        if (modelProvider == provider) return
+        modelProvider = provider
+        operation(independent = true) { loadModels(it) }
+    }
+
     private suspend fun loadModels(client: RpcClient) {
+        val provider = modelProvider
         val modelList = mutableListOf<ModelOption>()
         var modelCursor: String? = null
         do {
@@ -740,6 +823,7 @@ class CodexSession internal constructor(
                         "model/list",
                         buildJsonObject {
                             put("limit", 100)
+                            provider?.let { put("modelProvider", it) }
                             modelCursor?.let { put("cursor", it) }
                         },
                     ) as JsonObject
@@ -759,7 +843,7 @@ class CodexSession internal constructor(
                 }
             modelCursor = models.optional("nextCursor")
         } while (modelCursor != null)
-        mutableState.update { it.copy(models = modelList) }
+        if (provider == modelProvider) mutableState.update { it.copy(models = modelList) }
     }
 
     override fun startLogin() =
@@ -782,17 +866,18 @@ class CodexSession internal constructor(
         retryCount = 0
         val profile = state.value.profile
         mutableState.update { it.copy(hostChallenge = null, busy = true) }
-        connectionJob = scope.launch {
-            try {
-                withContext(Dispatchers.IO) { store.trustHost(profile, challenge.fingerprint) }
-                openConnection()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                disconnect()
-                mutableState.update { it.copy(error = error.localizedMessage) }
+        connectionJob =
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { store.trustHost(profile, challenge.fingerprint) }
+                    openConnection()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    disconnect()
+                    mutableState.update { it.copy(error = error.localizedMessage) }
+                }
             }
-        }
     }
 
     override fun rejectHost() {
@@ -873,7 +958,11 @@ class CodexSession internal constructor(
         serverId: String? = state.value.activeServerId,
         block: suspend (RpcClient) -> Unit,
     ) {
-        if (serverId == null || (!independent && state.value.busy) || state.value.connectionFor(serverId) != ConnectionStatus.CONNECTED) return
+        if (serverId == null || (!independent && state.value.busy) ||
+            state.value.connectionFor(serverId) != ConnectionStatus.CONNECTED
+        ) {
+            return
+        }
         val client = links[serverId]?.client ?: return
         val epoch = generation
         operationScope.launch {
@@ -915,16 +1004,19 @@ class CodexSession internal constructor(
         saveThreads()
     }
 
-    private suspend fun threadListPage(client: RpcClient, cursor: String?): JsonObject =
+    private suspend fun threadListPage(
+        client: RpcClient,
+        cursor: String?,
+    ): JsonObject =
         client.request(
-                "thread/list",
-                buildJsonObject {
-                    put("limit", 50)
-                    put("sortKey", "updated_at")
-                    put("modelProviders", JsonArray(emptyList()))
-                    cursor?.let { put("cursor", it) }
-                },
-            ) as JsonObject
+            "thread/list",
+            buildJsonObject {
+                put("limit", 50)
+                put("sortKey", "recency_at")
+                put("modelProviders", JsonArray(emptyList()))
+                cursor?.let { put("cursor", it) }
+            },
+        ) as JsonObject
 
     private fun mergeThreads(
         existing: List<ThreadSummary>,
@@ -936,7 +1028,10 @@ class CodexSession internal constructor(
         return (kept + page).distinctBy { it.serverId to it.id }
     }
 
-    private fun scopedSummary(thread: JsonObject, serverId: String = requireNotNull(state.value.activeServerId)): ThreadSummary =
+    private fun scopedSummary(
+        thread: JsonObject,
+        serverId: String = requireNotNull(state.value.activeServerId),
+    ): ThreadSummary =
         threadSummary(thread).let {
             it.copy(
                 serverId = serverId,
@@ -963,69 +1058,85 @@ class CodexSession internal constructor(
 
     override fun selectThread(id: String) = operation { resume(it, id) }
 
-    private fun loadThreadStatuses() = operation(independent = true) { client ->
-        var cursor: String? = null
-        do {
-            val page = client.request(
-                "thread/loaded/list",
-                buildJsonObject {
-                    put("limit", 100)
-                    cursor?.let { put("cursor", it) }
-                },
-            ) as JsonObject
-            for (ids in page.array("data").map { it.display() }.chunked(8)) {
-                val statuses = coroutineScope {
-                    ids.map { id ->
-                        async {
-                            try {
-                                val response = client.request("thread/read", buildJsonObject { put("threadId", id) }) as JsonObject
-                                id to threadStatus(response.obj("thread").obj("status"))
-                            } catch (_: IOException) {
-                                // A loaded ephemeral thread can disappear before its metadata is read.
-                                null
-                            }
+    private fun loadThreadStatuses() =
+        operation(independent = true) { client ->
+            var cursor: String? = null
+            do {
+                val page =
+                    client.request(
+                        "thread/loaded/list",
+                        buildJsonObject {
+                            put("limit", 100)
+                            cursor?.let { put("cursor", it) }
+                        },
+                    ) as JsonObject
+                for (ids in page.array("data").map { it.display() }.chunked(8)) {
+                    val statuses =
+                        coroutineScope {
+                            ids
+                                .map { id ->
+                                    async {
+                                        try {
+                                            val params = buildJsonObject { put("threadId", id) }
+                                            val response = client.request("thread/read", params) as JsonObject
+                                            id to threadStatus(response.obj("thread").obj("status"))
+                                        } catch (_: IOException) {
+                                            // A loaded ephemeral thread can disappear before its metadata is read.
+                                            null
+                                        }
+                                    }
+                                }.awaitAll()
+                                .filterNotNull()
+                                .toMap()
                         }
-                    }.awaitAll().filterNotNull().toMap()
+                    if (rpc !== client) return@operation
+                    // Status notifications received during these reads are newer than the snapshot.
+                    mutableState.update { it.copy(loadedThreadStatuses = statuses + it.loadedThreadStatuses) }
                 }
-                if (rpc !== client) return@operation
-                // Status notifications received during these reads are newer than the snapshot.
-                mutableState.update { it.copy(loadedThreadStatuses = statuses + it.loadedThreadStatuses) }
-            }
-            cursor = page.optional("nextCursor")
-        } while (cursor != null)
-    }
-
-    private fun refreshAgentThreads(rootId: String) = operation(independent = true) { client ->
-        val found = mutableListOf<ThreadSummary>()
-        var next: String? = null
-        do {
-            val page =
-                client.request(
-                    "thread/list",
-                    buildJsonObject {
-                        put("ancestorThreadId", rootId)
-                        put("sourceKinds", JsonArray(listOf(JsonPrimitive("subAgentThreadSpawn"))))
-                        put("modelProviders", JsonArray(emptyList()))
-                        put("sortKey", "updated_at")
-                        put("limit", 100)
-                        next?.let { put("cursor", it) }
-                    },
-                ) as JsonObject
-            found += page.array("data").filterIsInstance<JsonObject>().map(::scopedSummary).filter { it.parentThreadId != null }
-            next = page.optional("nextCursor")
-        } while (next != null)
-        mutableState.update { current ->
-            val previous = current.descendantsOf(rootId).toSet()
-            current.copy(threads = (current.threads.filterNot { it in previous } + found).distinctBy { it.serverId to it.id })
+                cursor = page.optional("nextCursor")
+            } while (cursor != null)
         }
-        store.saveCatalog(state.value)
-    }
+
+    private fun refreshAgentThreads(rootId: String) =
+        operation(independent = true) { client ->
+            val found = mutableListOf<ThreadSummary>()
+            var next: String? = null
+            do {
+                val page =
+                    client.request(
+                        "thread/list",
+                        buildJsonObject {
+                            put("ancestorThreadId", rootId)
+                            put("sourceKinds", JsonArray(listOf(JsonPrimitive("subAgentThreadSpawn"))))
+                            put("modelProviders", JsonArray(emptyList()))
+                            put("sortKey", "updated_at")
+                            put("limit", 100)
+                            next?.let { put("cursor", it) }
+                        },
+                    ) as JsonObject
+                found +=
+                    page
+                        .array("data")
+                        .filterIsInstance<JsonObject>()
+                        .map(::scopedSummary)
+                        .filter { it.parentThreadId != null }
+                next = page.optional("nextCursor")
+            } while (next != null)
+            mutableState.update { current ->
+                val previous = current.descendantsOf(rootId).toSet()
+                current.copy(threads = (current.threads.filterNot { it in previous } + found).distinctBy { it.serverId to it.id })
+            }
+            store.saveCatalog(state.value)
+        }
 
     private suspend fun resume(
         client: RpcClient,
         id: String,
     ) {
         val epoch = generation
+        // Bind the header, editor and timeline to the selected row before the first suspension.
+        val switching = state.value.selectedThreadId != id
+        if (switching) selectLocalThread(id)
         hydratingThread = id
         deferredNotifications.clear()
         try {
@@ -1045,32 +1156,23 @@ class CodexSession internal constructor(
                         )
                     },
                 ) as JsonObject
-            publishJob?.cancel()
-            reducer.clear()
-            closedTurns.clear()
-            historyCursor = null
+            if (!switching) resetHistory()
+            val thread = response.obj("thread")
+            val summary = scopedSummary(thread)
             mutableState.update {
-                store.restoreThread(it, id).copy(
-                    items = emptyList(),
+                it.copy(
                     activeTurnId = null,
                     executionStatus = "",
                     hasOlder = false,
-                    selectedModel = null,
-                    selectedEffort = null,
+                    selectedModel = response.optional("model"),
+                    planMode = true.takeIf { response.obj("collaborationMode").string("mode") == "plan" },
+                    selectedEffort = response.optional("reasoningEffort"),
+                    threads = (listOf(summary) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
+                    resumeFailed = false,
                 )
             }
-            val thread = response.obj("thread")
-            mutableState.update {
-                it
-                    .copy(
-                        selectedModel = response.optional("model"),
-                        planMode = true.takeIf { response.obj("collaborationMode").string("mode") == "plan" },
-                        selectedEffort = response.optional("reasoningEffort"),
-                        threads = (listOf(scopedSummary(thread)) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
-                    )
-            }
             saveThreads()
-            selectThreadProject(scopedSummary(thread))
+            selectThreadProject(summary)
             val page = response["initialTurnsPage"] as? JsonObject
             when {
                 page != null -> {
@@ -1089,8 +1191,14 @@ class CodexSession internal constructor(
                     loadHistory(client, id, false)
                 }
             }
+            selectProvider(response.optional("modelProvider"))
             refreshAgentThreads(id)
             readGoal(client, id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            mutableState.update { it.copy(resumeFailed = true) }
+            throw error
         } finally {
             if (epoch == generation) {
                 hydratingThread = null
@@ -1101,22 +1209,27 @@ class CodexSession internal constructor(
         }
     }
 
-    private fun readGoal(client: RpcClient, threadId: String) {
+    private fun readGoal(
+        client: RpcClient,
+        threadId: String,
+    ) {
         goalRead?.cancel()
-        goalRead = operationScope.launch {
-            val response = try {
-                client.request("thread/goal/get", buildJsonObject { put("threadId", threadId) }) as? JsonObject ?: return@launch
-            } catch (_: IOException) {
-                // Older app-servers do not implement thread goals.
-                return@launch
+        goalRead =
+            operationScope.launch {
+                val response =
+                    try {
+                        client.request("thread/goal/get", buildJsonObject { put("threadId", threadId) }) as? JsonObject ?: return@launch
+                    } catch (_: IOException) {
+                        // Older app-servers do not implement thread goals.
+                        return@launch
+                    }
+                val current = state.value
+                if (rpc === client && current.selectedThreadId == threadId) {
+                    val goal = response["goal"] as? JsonObject
+                    store.saveGoal(requireNotNull(current.activeServerId), threadId, goal)
+                    mutableState.update { it.copy(goal = goal?.threadGoal()) }
+                }
             }
-            val current = state.value
-            if (rpc === client && current.selectedThreadId == threadId) {
-                val goal = response["goal"] as? JsonObject
-                store.saveGoal(requireNotNull(current.activeServerId), threadId, goal)
-                mutableState.update { it.copy(goal = goal?.threadGoal()) }
-            }
-        }
     }
 
     private suspend fun loadHistory(
@@ -1157,7 +1270,10 @@ class CodexSession internal constructor(
             turn.array("items").filterIsInstance<JsonObject>().map { item -> conversationItem(item, turn.string("id")) }
         }
 
-    private fun applyHistory(response: JsonObject, older: Boolean = false) {
+    private fun applyHistory(
+        response: JsonObject,
+        older: Boolean = false,
+    ) {
         historyCursor = response.optional("nextCursor")
         val turns = response.array("data").filterIsInstance<JsonObject>().reversed()
         reducer.hydrate(historyItems(turns), turns.filter { it.string("status") != "inProgress" }.map { it.string("id") }.toSet())
@@ -1192,7 +1308,11 @@ class CodexSession internal constructor(
         renameThread(state.activeServerId ?: return, state.selectedThreadId ?: return, name)
     }
 
-    override fun renameThread(serverId: String, threadId: String, name: String) {
+    override fun renameThread(
+        serverId: String,
+        threadId: String,
+        name: String,
+    ) {
         val title = name.trim().takeIf { it.isNotEmpty() } ?: return
         operation(serverId = serverId) { client ->
             client.request(
@@ -1218,7 +1338,10 @@ class CodexSession internal constructor(
         archiveThread(state.activeServerId ?: return, state.selectedThreadId ?: return)
     }
 
-    override fun archiveThread(serverId: String, threadId: String) {
+    override fun archiveThread(
+        serverId: String,
+        threadId: String,
+    ) {
         val current = state.value
         val thread = current.threads.firstOrNull { it.serverId == serverId && it.id == threadId } ?: return
         if (!current.canArchiveThread(thread)) return
@@ -1244,23 +1367,18 @@ class CodexSession internal constructor(
                 },
             ) as JsonObject
         val thread = response.obj("thread")
-        publishJob?.cancel()
-        reducer.clear()
-        closedTurns.clear()
-        historyCursor = null
+        val summary = scopedSummary(thread)
+        selectLocalThread(summary.id)
         mutableState.update {
-            store.restoreThread(it, thread.string("id")).copy(
-                items = emptyList(),
-                activeTurnId = null,
-                executionStatus = "",
-                hasOlder = false,
+            it.copy(
                 selectedModel = response.optional("model"),
                 selectedEffort = response.optional("reasoningEffort"),
-                threads = (listOf(scopedSummary(thread)) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
+                threads = (listOf(summary) + it.threads).distinctBy { thread -> thread.serverId to thread.id },
             )
         }
         saveThreads()
-        selectThreadProject(scopedSummary(thread))
+        selectThreadProject(summary)
+        selectProvider(response.optional("modelProvider"))
     }
 
     private fun selectThreadProject(thread: ThreadSummary) {
@@ -1317,7 +1435,7 @@ class CodexSession internal constructor(
 
     override fun send(text: String) {
         val current = state.value
-        if (text.isBlank() || current.activeTurnId != null) return
+        if (text.isBlank() || current.activeTurnId != null || current.resumeFailed || current.busy) return
         val id = current.selectedThreadId ?: return
         val command = text.trimEnd()
         val planCommand = command.takeWhile { !it.isWhitespace() } == "/plan"
@@ -1423,7 +1541,11 @@ class CodexSession internal constructor(
             }
 
             is RpcEvent.Notification -> {
-                if (event.method == "account/login/completed" || event.method == "account/updated") {
+                if (event.method == "model/list/changed") {
+                    if (modelProvider == null || modelProvider == event.params.optional("modelProvider")) {
+                        operation(independent = true) { loadModels(it) }
+                    }
+                } else if (event.method == "account/login/completed" || event.method == "account/updated") {
                     if (event.method == "account/login/completed") {
                         mutableState.update { it.copy(loginChallenge = null, error = event.params.optional("error") ?: it.error) }
                     }
@@ -1490,15 +1612,31 @@ class CodexSession internal constructor(
             if (method == "item/completed" || method == "turn/started" || method == "turn/completed") {
                 mutableState.update { state ->
                     val agent = state.threads.find { it.id == threadId && it.serverId == state.activeServerId && it.parentThreadId != null }
-                    if (agent == null) state else state.copy(
-                        threads = state.threads.map { if (it == agent) it.copy(updatedAt = System.currentTimeMillis() / 1000) else it },
-                    )
+                    if (agent == null) {
+                        state
+                    } else {
+                        state.copy(
+                            threads = state.threads.map { if (it == agent) it.copy(updatedAt = System.currentTimeMillis() / 1000) else it },
+                        )
+                    }
                 }
             }
             return
         }
         val turnId = params.string("turnId")
         when (method) {
+            "thread/settings/updated" -> {
+                val settings = params.obj("threadSettings")
+                selectProvider(settings.optional("modelProvider"))
+                mutableState.update {
+                    it.copy(
+                        selectedModel = settings.optional("model"),
+                        selectedEffort = settings.optional("effort"),
+                        planMode = settings.obj("collaborationMode").string("mode") == "plan",
+                    )
+                }
+            }
+
             "turn/started", "turn/completed" -> {
                 val turn = params.obj("turn")
                 val id = turn.string("id")
@@ -1524,7 +1662,7 @@ class CodexSession internal constructor(
 
             "item/started", "item/completed" -> {
                 val item = params.obj("item")
-                if (method == "item/completed" && item.string("type") == "collabAgentToolCall") refreshAgentThreads(threadId)
+                if (method == "item/completed" && item.string("type") in agentActivityTypes) refreshAgentThreads(threadId)
                 reducer.item(item, turnId, method == "item/completed")
                 if (item.string("type") == "userMessage") {
                     val text = conversationItem(item, turnId).text
@@ -1555,31 +1693,15 @@ class CodexSession internal constructor(
             "item/reasoning/textDelta",
             "item/commandExecution/outputDelta",
             "item/fileChange/outputDelta",
+            "item/fileChange/patchUpdated",
+            "item/mcpToolCall/progress",
             -> {
-                val kind =
-                    when {
-                        method.contains("commandExecution") -> "commandExecution"
-                        method.contains("fileChange") -> "fileChange"
-                        method.contains("reasoning") -> "reasoning"
-                        method.contains("plan") -> "plan"
-                        else -> "agentMessage"
-                    }
-                reducer.delta(turnId, params.string("itemId"), kind, params.string("delta"), method.contains("outputDelta"))
+                reducer.stream(method, params)
                 publishItems()
             }
 
             "turn/diff/updated" -> {
                 reducer.put(ConversationItem("diff:$turnId", turnId, "fileChange", params.string("diff")))
-                publishItems()
-            }
-
-            "turn/plan/updated" -> {
-                val plan =
-                    params.array("plan").joinToString("\n") { value ->
-                        val row = value as? JsonObject
-                        "- ${row?.string("status")}: ${row?.string("step")}"
-                    }
-                reducer.put(ConversationItem("plan:$turnId", turnId, "plan", params.string("explanation") + "\n" + plan))
                 publishItems()
             }
 
@@ -1597,24 +1719,46 @@ class CodexSession internal constructor(
 
     private var publishJob: Job? = null
 
-    private fun updateThreadSummary(server: String, method: String, params: JsonObject) {
+    private fun updateThreadSummary(
+        server: String,
+        method: String,
+        params: JsonObject,
+    ) {
         val thread = params.string("threadId")
         val current = state.value
         val selected = current.activeServerId == server && current.selectedThreadId == thread
         when (method) {
             "thread/name/updated" -> {
-                val name = params.string("threadName")
+                val name = params.optional("threadName")
                 mutableState.update { state ->
-                    state.copy(threads = state.threads.map { if (it.serverId == server && it.id == thread) it.copy(title = name) else it })
+                    state.copy(
+                        threads =
+                            state.threads.map {
+                                if (it.serverId == server &&
+                                    it.id == thread
+                                ) {
+                                    it.copy(title = name ?: it.preview.substringBefore('\n'))
+                                } else {
+                                    it
+                                }
+                            },
+                    )
                 }
                 saveThreads()
             }
+
             "thread/archived", "thread/deleted" -> {
                 mutableState.update { state ->
                     state.copy(
                         threads = state.threads.filterNot { it.serverId == server && it.id == thread },
                         loadedThreadStatuses =
-                            if (state.activeServerId == server) state.loadedThreadStatuses + (thread to "notLoaded") else state.loadedThreadStatuses,
+                            if (state.activeServerId ==
+                                server
+                            ) {
+                                state.loadedThreadStatuses + (thread to "notLoaded")
+                            } else {
+                                state.loadedThreadStatuses
+                            },
                     )
                 }
                 if (selected) clearConversation()
@@ -1623,27 +1767,46 @@ class CodexSession internal constructor(
                 store.saveGoal(server, thread, null)
                 saveThreads()
             }
+
             "thread/status/changed" -> {
                 val status = threadStatus(params.obj("status"))
                 mutableState.update { state ->
                     state.copy(
                         loadedThreadStatuses =
-                            if (state.activeServerId == server) state.loadedThreadStatuses + (thread to status) else state.loadedThreadStatuses,
-                        threads = state.threads.map {
-                            if (it.serverId == server && it.id == thread) it.copy(status = status, updatedAt = System.currentTimeMillis() / 1000) else it
-                        },
+                            if (state.activeServerId ==
+                                server
+                            ) {
+                                state.loadedThreadStatuses + (thread to status)
+                            } else {
+                                state.loadedThreadStatuses
+                            },
+                        threads =
+                            state.threads.map {
+                                if (it.serverId == server &&
+                                    it.id == thread
+                                ) {
+                                    it.copy(status = status, updatedAt = System.currentTimeMillis() / 1000)
+                                } else {
+                                    it
+                                }
+                            },
                     )
                 }
             }
+
             "turn/plan/updated", "item/completed" -> {
-                val plan = if (method == "turn/plan/updated") {
-                    params.turnPlan()
-                } else {
-                    params.obj("item").proposedPlan(params.string("turnId")) ?: return
-                }
+                if (method == "item/completed" && params.obj("item").string("type") != "plan") return
+                val previous = if (selected) current.plan else store.plan(server, thread)
+                val plan =
+                    if (method == "turn/plan/updated") {
+                        params.turnPlan(previous)
+                    } else {
+                        params.obj("item").proposedPlan(params.string("turnId"), previous) ?: return
+                    }
                 store.savePlan(server, thread, plan)
                 if (selected) mutableState.update { it.copy(plan = plan) }
             }
+
             "thread/goal/updated", "thread/goal/cleared" -> {
                 val goal = params["goal"] as? JsonObject
                 store.saveGoal(server, thread, goal)

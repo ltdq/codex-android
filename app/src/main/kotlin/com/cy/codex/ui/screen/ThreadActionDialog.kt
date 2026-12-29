@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.cy.codex.R
@@ -24,12 +28,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun ThreadActionDialog(
+    show: Boolean,
     operation: ThreadAction,
     thread: ThreadSummary,
     enabled: Boolean,
     actions: ClientActions,
     backdrop: Backdrop?,
     onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
 ) {
     val title = thread.title
     val renameLabel = stringResource(R.string.conversation_rename)
@@ -37,7 +43,8 @@ internal fun ThreadActionDialog(
     val rename = operation == ThreadAction.Rename
     val name = rememberTextFieldState(title)
     ShellDialog(
-        show = true,
+        show = show,
+        onDismissFinished = onDismissFinished,
         backdrop = backdrop,
         onDismissRequest = onDismiss,
         title = if (rename) renameLabel else archiveLabel,
@@ -47,15 +54,19 @@ internal fun ThreadActionDialog(
             } else {
                 stringResource(
                     R.string.conversation_archive_prompt,
-                    title.ifBlank { stringResource(R.string.thread_untitled) },
+                    thread.conversationTitle(),
                 )
             },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.focusedImePadding(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (rename) {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(show) {
+                    if (show) focus.requestFocus()
+                }
                 GlassTextField(
                     state = name,
-                    modifier = Modifier.fillMaxWidth().focusedImePadding(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     label = stringResource(R.string.conversation_name),
                     lineLimits = TextFieldLineLimits.SingleLine,
                 )

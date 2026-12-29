@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,11 +27,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -50,8 +47,11 @@ import com.cy.codex.state.ClientActions
 import com.cy.codex.state.ClientState
 import com.cy.codex.state.ConnectionStatus
 import com.cy.codex.state.ModelOption
-import com.cy.codex.ui.styles.CardCornerRadius
+import com.cy.codex.ui.component.ClientGlyph
+import com.cy.codex.ui.component.ClientIcon
+import com.cy.codex.ui.styles.glassStyle
 import com.cy.codex.ui.styles.shellWindowInsets
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -63,7 +63,7 @@ import top.yukonga.miuix.kmp.glass.GlassPopupSizing
 import top.yukonga.miuix.kmp.glass.GlassSecondaryPopup
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
-import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -81,7 +81,8 @@ internal class ModelMenuState {
     }
 }
 
-internal fun ClientState.canChooseModel() = connection == ConnectionStatus.CONNECTED && activeTurnId == null && !busy && models.isNotEmpty()
+internal fun ClientState.canChooseModel() =
+    connection == ConnectionStatus.CONNECTED && activeTurnId == null && !busy && !resumeFailed && models.isNotEmpty()
 
 private fun ClientState.currentModel() =
     if (selectedModel == null) models.firstOrNull { it.isDefault } else models.firstOrNull { it.id == selectedModel }
@@ -115,11 +116,11 @@ internal fun ModelPicker(
     val label = stringResource(R.string.conversation_model_settings)
     Row(
         modifier
-            .then(if (compact) Modifier.widthIn(max = 140.dp) else Modifier)
+            .then(if (compact) Modifier.widthIn(max = 152.dp) else Modifier)
             .onGloballyPositioned { menu.anchor = it.boundsInWindow() }
             .testTag("model-trigger")
             .semantics { contentDescription = label }
-            .clip(RoundedCornerShape(8.dp))
+            .squircleClip(ComposerControlRadius)
             .clickable(enabled = enabled, role = Role.DropdownList, onClickLabel = label) { menu.open = true }
             .heightIn(min = 48.dp)
             .widthIn(min = 48.dp)
@@ -130,12 +131,21 @@ internal fun ModelPicker(
         Text(
             modelName,
             modifier = Modifier.weight(1f, fill = false),
-            style = MiuixTheme.textStyles.footnote1,
+            style = if (compact) MiuixTheme.textStyles.body2 else MiuixTheme.textStyles.body1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (effort != null) {
-            Text(effortLabel(effort), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+            Text(
+                effortLabel(effort),
+                style = MiuixTheme.textStyles.footnote1,
+                color = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (enabled) {
+            ClientIcon(ClientGlyph.EXPAND, Modifier.size(16.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
     }
 }
@@ -148,7 +158,11 @@ internal fun BoxScope.ModelMenuPopup(
     backdrop: Backdrop,
 ) {
     val selectedModel = state.currentModel()
-    val visuals = GlassPopupDefaults.visuals(style = GlassDefaults.style(MiuixTheme.colorScheme.background.luminance() < 0.5f))
+    val visuals =
+        GlassPopupDefaults.visuals(
+            style = glassStyle,
+            shadow = null,
+        )
     var primaryCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // A strength menu samples both the page and the model panel underneath it.
     val strengthBackdrop =
@@ -198,7 +212,6 @@ internal fun BoxScope.ModelMenuPopup(
                 sizing = if (showingStack) GlassPopupSizing(minWidth = rearWidth, maxWidth = rearWidth) else GlassPopupSizing(),
                 backdrop = backdrop,
                 visuals = visuals,
-                cornerRadius = CardCornerRadius,
                 contentPadding = PaddingValues(0.dp),
                 modifier =
                     Modifier
@@ -262,7 +275,6 @@ internal fun BoxScope.ModelMenuPopup(
                 anchorBounds = settledAnchor,
                 backdrop = strengthBackdrop,
                 visuals = visuals,
-                cornerRadius = CardCornerRadius,
                 sizing = GlassPopupSizing(minWidth = primaryWidth, maxWidth = primaryWidth, maxHeight = maxEffortHeight),
                 contentPadding = PaddingValues(0.dp),
                 modifier = Modifier.padding(bottom = bottomPadding),
@@ -281,7 +293,14 @@ internal fun BoxScope.ModelMenuPopup(
                             icon = MiuixIcons.Symbol.ChevronBackward.toImageVector(),
                             onClick = { menu.effortOpen = false },
                         )
-                        AgentMenuDivider()
+                        HorizontalDivider(
+                            modifier =
+                                Modifier.padding(
+                                    horizontal = GlassPopupDefaults.DividerPaddingHorizontal,
+                                    vertical = GlassPopupDefaults.DividerPaddingVertical,
+                                ),
+                            thickness = GlassPopupDefaults.DividerThickness,
+                        )
                         val checked = state.selectedEffort.takeIf { selectedModel?.id == option.id } ?: option.defaultEffort
                         option.efforts.forEach { effort ->
                             GlassPopupItem(

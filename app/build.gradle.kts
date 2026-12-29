@@ -40,9 +40,7 @@ android {
 dependencies {
     implementation(libs.jsch)
     implementation(libs.coroutines)
-    implementation(libs.commonmark)
-    implementation(libs.commonmark.tables)
-    implementation(libs.commonmark.strikethrough)
+    implementation(libs.markdown)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
